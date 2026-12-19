@@ -1913,6 +1913,7 @@ transfer_win(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
 	if (c->fullscreen)
 		return transfer_col(srcws, dstmon, dstws);
 	wsunlink(srcws, srcws->sel, c);
+	c->mon = dstmon;
 	coladd(dstws, c, dstws->n);
 	return 1;
 }

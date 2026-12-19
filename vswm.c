@@ -661,21 +661,26 @@ colwidth(Workspace *ws, int i, Monitor *m)
 {
 	Column *col = &ws->col[i];
 	Client *c;
-	int view = m->w - 2 * GAP, w;
+	int view = m->w - 2 * GAP, full = m->w - GAP, w;
 
 	for (c = col->c; c; c = c->next)
 		if (c->fullscreen)
 			return m->w;
-	w = (int)(col->prop * view + 0.5);
+	if (full < 1)
+		full = 1;
+	w = (int)((double)full * col->prop - GAP + 0.5);
 	return CLAMP(w, MINCOLW, view);
 }
 
 static void
 setcolwidth(Column *col, Monitor *m, int w)
 {
-	int view = m->w - 2 * GAP;
+	int view = m->w - 2 * GAP, full = m->w - GAP;
 
-	col->prop = (double)CLAMP(w, MINCOLW, view) / view;
+	if (full < 1)
+		full = 1;
+	w = CLAMP(w, MINCOLW, view);
+	col->prop = ((double)w + GAP) / full;
 }
 
 static void
@@ -1547,7 +1552,9 @@ manage(Window w, XWindowAttributes *attrs)
 	Workspace *ws = &m->ws[m->curws];
 	XSetWindowAttributes frameattr = { .background_pixmap = None,
 		.event_mask = SubstructureRedirectMask | SubstructureNotifyMask };
-	long extents[4] = { BORDER, BORDER, BORDER, BORDER }, wmstate[2] = { 1, None };
+	/* The border is part of the client window itself, so the frame adds no
+	 * extents beyond it; tools like slop add border_width and extents separately. */
+	long extents[4] = { 0, 0, 0, 0 }, wmstate[2] = { 1, None };
 	Client *c, **tail;
 	size_t i, j;
 
@@ -2248,13 +2255,14 @@ resize(const Arg *a)
 	if (!ws->n)
 		return;
 	col = &ws->col[ws->sel];
-	if (dw) {
-			/* snap shares to the RESIZE_PROP grid so 50% remains reachable */
-			double view = (double)(m->w - 2 * GAP);
+		if (dw) {
+		/* snap shares to the RESIZE_PROP grid so 50% remains reachable */
+		double full = (double)MAX(1, m->w - GAP);
+		double minprop = ((double)MINCOLW + GAP) / full;
 		col->prop = CLAMP(
 			((double)(int)((col->prop + dw * RESIZE_PROP) / RESIZE_PROP +
 			               0.5)) * RESIZE_PROP,
-			(double)MINCOLW / view, 1.0);
+			minprop, 1.0);
 		col->maximized = 0;
 	}
 	if (dh) {

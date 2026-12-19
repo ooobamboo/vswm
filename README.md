@@ -28,7 +28,9 @@ exec vswm
 
 ## Configuration
 
-All configuration is compile-time in `config.h`. Edit it and rebuild; there is no runtime
+The default configuration lives in `config.def.h`. The first build copies it to
+`config.h`; edit `config.h` and rebuild. `config.h` is ignored by git, so local changes
+stay out of the repository; delete it to restore the defaults. There is no runtime
 configuration file or reload mechanism.
 
 | Option | Meaning |

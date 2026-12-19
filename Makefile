@@ -12,6 +12,9 @@ all: vswm
 vswm: FORCE vswm.c util.c util.h config.h
 	$(CC) $(CFLAGS) -o $@ vswm.c util.c $(LDLIBS)
 
+config.h:
+	cp config.def.h $@
+
 FORCE:
 
 clean:
@@ -20,4 +23,7 @@ clean:
 install: all
 	install -Dm755 vswm $(DESTDIR)$(PREFIX)/bin/vswm
 
-.PHONY: all clean install FORCE
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/vswm
+
+.PHONY: all clean install uninstall FORCE

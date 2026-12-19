@@ -1,0 +1,2963 @@
+/* vswm: a vertical-workspace scrolling window manager for X11.
+ * config.h is the only config.
+ */
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <X11/Xatom.h>
+#include <X11/XKBlib.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/cursorfont.h>
+#include <X11/extensions/Xinerama.h>
+#include <X11/keysym.h>
+
+#include "util.h"
+
+/* macros */
+#define MAXWS            16              /* workspaces per monitor */
+#define LEN(x)           (sizeof(x) / sizeof((x)[0]))
+#define MIN(a, b)        ((a) < (b) ? (a) : (b))
+#define MAX(a, b)        ((a) > (b) ? (a) : (b))
+#define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : ((v) > (hi) ? (hi) : (v)))
+#define CLEANMASK(m)     ((m) & ~(LockMask | numlockmask))
+#define ROOTMASK         (SubstructureRedirectMask | SubstructureNotifyMask | \
+                          StructureNotifyMask | KeyPressMask | KeyReleaseMask)
+#define MAXMON           8
+#define NSTRUT           8
+
+typedef union {
+	int i;
+	struct { int x, y; } d;
+	const char *const *v;
+} Arg;
+
+typedef struct {
+	unsigned int mod;
+	KeySym ks;
+	void (*func)(const Arg *);
+	const Arg arg;
+	int norepeat;
+} Bind;
+
+/* enums */
+enum { WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, WMCOUNT };
+enum { DockType = 1, DesktopType };
+enum {
+	NET_SUPPORTED, NET_CLIENT_LIST, NET_ACTIVE_WINDOW, NET_WM_STATE,
+	NET_WM_STATE_FULLSCREEN, NET_WM_WINDOW_TYPE, NET_WM_WINDOW_TYPE_DOCK,
+	NET_WM_WINDOW_TYPE_DESKTOP, NET_WM_WINDOW_TYPE_DIALOG,
+	NET_WM_WINDOW_TYPE_UTILITY, NET_SUPPORTING_WM_CHECK, NET_WM_NAME,
+	NET_UTF8, NET_WORKAREA, NET_FRAME_EXTENTS, NET_WM_STRUT,
+	NET_WM_STRUT_PARTIAL, NET_NUMBER_OF_DESKTOPS, NET_CURRENT_DESKTOP,
+	NET_DESKTOP_NAMES, NET_CLOSE_WINDOW, NETCOUNT
+};
+
+/* structs */
+typedef struct Client {
+	Window win, frame;
+	struct Client *next;	/* next client in column or floating list */
+	struct Client *allnext;	/* next client in global mapping-order list */
+	struct Monitor *mon;
+	int floating, fullscreen, hidden, takefocus, takeinput, urgent;
+	int fsmaximized;	/* fullscreen maximized the column itself */
+	int fswasfloat;		/* entered fullscreen from the floating layer */
+	int fsfromcol, fsfromwin;	/* original column and slot for fullscreen restore */
+	int fsexpelled;		/* moved out of a shared column by fullscreen */
+	Window fsanchorwin;	/* a window in the column fullscreen was expelled from */
+	int fx, fy, fw, fh;	/* logical float box (outer, may hang off monitor) */
+	int minw, minh, maxw, maxh;
+	/* placed client geometry (root-relative outer) */
+	int cx, cy, cw, ch, bw;
+	int gx, gy, gw, gh;	/* placed frame geometry (clipped to monitor) */
+	int fixedh;		/* hand-set outer height (0 = automatic) */
+	double heightweight;	/* automatic height weight */
+	double colprop;		/* column width remembered while this client was alone */
+} Client;
+
+typedef struct Column {
+	Client *c;
+	double prop, saved;
+	int maximized;
+} Column;
+
+typedef struct Workspace {
+	Column *col;		/* columns in left-to-right order */
+	Client *floats;		/* floating-layer stack */
+	Client *ffocus;		/* floating window that receives focus on the float layer */
+	Client *focushead;	/* tiled head whose screen position is kept stable */
+	int n, sel, selwin;	/* column count, focused column, focused window in it */
+	int scroll, layer;	/* horizontal view offset, 0 = tiling, 1 = floats */
+	int focusx;		/* last x of focushead, for scroll stability */
+} Workspace;
+
+typedef struct Monitor {
+	int x, y, w, h;		/* work area (head box minus struts) */
+	int headx, heady, headw, headh;	/* raw head box from Xinerama */
+	Workspace ws[MAXWS];
+	int nws, curws;
+} Monitor;
+
+static struct {
+	Client *client;
+	int active, moving;
+	int startx, starty, edgedx, edgedy;
+	int floatx, floaty, floatw, floath;
+	int colw, winh;
+} mouse;
+
+static struct {
+	Window w;
+	int strut[12], partial;
+} docks[NSTRUT];
+static int ndocks;
+
+/* function declarations */
+static void centercol(const Arg *a);
+static void consume_or_expel_window(const Arg *a);
+#ifdef VSWM_CHECK
+static void dumpstate(void);
+#endif
+static void ensurevisible(Monitor *m);
+static void focuscol(const Arg *a);
+static void focusmon(const Arg *a);
+static void focuswin(const Arg *a);
+static void focusws(const Arg *a);
+static void killclient(const Arg *a);
+static void movecol(const Arg *a);
+static void movecoltows(const Arg *a);
+static void movewin(const Arg *a);
+static void movewintows(const Arg *a);
+static void quit(const Arg *a);
+static void resize(const Arg *a);
+static void sendcolmon(const Arg *a);
+static void sendwinmon(const Arg *a);
+static void spawn(const Arg *a);
+static void stepcoltows(const Arg *a);
+static void stepwintows(const Arg *a);
+static void switchws(const Arg *a);
+static void togglefloat(const Arg *a);
+static void togglefs(const Arg *a);
+static void togglelayer(const Arg *a);
+static void togglemax(const Arg *a);
+
+/* variables */
+Display *dpy;
+const char *argv0;
+static Window root, checkwin;
+static int screen, shutting_down, nmons;
+static volatile sig_atomic_t running = 1;
+static Colormap cmap;
+static Monitor mons[MAXMON], *selmon;
+static Client *clients, *sel;
+static Bool autorep, keydown[256];
+static Cursor resize_cursor, move_cursor;
+static unsigned int numlockmask;
+static unsigned long colfocus, colnormal, colurgent;
+static Time lastinput;
+static Atom wmatoms[WMCOUNT], netatoms[NETCOUNT];
+
+/* ---- X11 & EWMH helpers ------------------------------------------------ */
+
+#include "config.h"
+
+static int
+getprop(Window w, Atom prop, Atom req, long len,
+        unsigned char **data, unsigned long *n)
+{
+	Atom type;
+	int fmt;
+	unsigned long left;
+
+	*data = NULL;
+	*n = 0;
+	if (XGetWindowProperty(dpy, w, prop, 0, len, False, req, &type, &fmt,
+	                       n, &left, data) != Success || !*data)
+		return 0;
+	if (type == req)
+		return fmt;
+	XFree(*data);
+	*data = NULL;
+	*n = 0;
+	return 0;
+}
+
+static int
+hasatom(Window w, Atom prop, Atom val)
+{
+	unsigned char *data = NULL;
+	unsigned long n = 0, i;
+	int hit = 0;
+
+	if (getprop(w, prop, XA_ATOM, 32, &data, &n) == 32)
+		for (i = 0; i < n && !hit; i++)
+			hit = (((Atom *)data)[i] == val);
+	if (data)
+		XFree(data);
+	return hit;
+}
+
+static void
+sendproto(Window w, Atom proto)
+{
+	XEvent ev = { .xclient = {
+		.type = ClientMessage, .window = w,
+		.message_type = wmatoms[WM_PROTOCOLS], .format = 32,
+		.data.l = { (long)proto, (long)CurrentTime }
+	} };
+	XSendEvent(dpy, w, False, NoEventMask, &ev);
+}
+
+static void
+setborder(Client *c)
+{
+	XSetWindowBorder(dpy, c->win,
+	                 c == sel ? colfocus : c->urgent ? colurgent : colnormal);
+}
+
+static void
+seturgent(Client *c, int urgent)
+{
+	XWMHints *h;
+
+	urgent = urgent && c != sel;
+	if (c->urgent != urgent) {
+		c->urgent = urgent;
+		setborder(c);
+	}
+	if (!(h = XGetWMHints(dpy, c->win)))
+		return;
+	if (!!(h->flags & XUrgencyHint) != urgent) {
+		if (urgent)
+			h->flags |= XUrgencyHint;
+		else
+			h->flags &= ~XUrgencyHint;
+		XSetWMHints(dpy, c->win, h);
+	}
+	XFree(h);
+}
+
+static void
+publishclients(void)
+{
+	Client *c;
+	Window *w;
+	int n = 0, i = 0;
+
+	for (c = clients; c; c = c->allnext)
+		n++;
+	if (!(w = malloc((size_t)MAX(1, n) * sizeof *w)))
+		return;
+	for (c = clients; c; c = c->allnext)
+		w[i++] = c->win;
+	XChangeProperty(dpy, root, netatoms[NET_CLIENT_LIST], XA_WINDOW, 32,
+	                PropModeReplace, (unsigned char *)w, i);
+	free(w);
+}
+
+static void
+publishworkarea(void)
+{
+	long wa[4];
+
+	if (!selmon)
+		return;
+	wa[0] = selmon->x;
+	wa[1] = selmon->y;
+	wa[2] = selmon->w;
+	wa[3] = selmon->h;
+	XChangeProperty(dpy, root, netatoms[NET_WORKAREA], XA_CARDINAL, 32,
+	                PropModeReplace, (unsigned char *)wa, 4);
+}
+
+static void
+publishdesktops(void)
+{
+	static int last_count = -1, last_cur = -1;
+	static char last_names[MAXWS * 4];
+	Monitor *m = selmon ? selmon : &mons[0];
+	long cur = m->curws, num = m->nws;
+	char names[MAXWS * 4];
+	int i, len;
+	size_t off = 0;
+
+	for (i = 0; i < m->nws && i < MAXWS; i++) {
+		len = snprintf(names + off, sizeof names - off, "%d", i + 1);
+		if (len < 0 || (size_t)len >= sizeof names - off)
+			break;
+		off += (size_t)len + 1;
+	}
+	if (m->nws != last_count || memcmp(names, last_names, off) != 0) {
+		XChangeProperty(dpy, root, netatoms[NET_NUMBER_OF_DESKTOPS], XA_CARDINAL, 32,
+		                PropModeReplace, (unsigned char *)&num, 1);
+		XChangeProperty(dpy, root, netatoms[NET_DESKTOP_NAMES], netatoms[NET_UTF8], 8,
+		                PropModeReplace, (unsigned char *)names, (int)off);
+		last_count = m->nws;
+		memcpy(last_names, names, off);
+	}
+	if (m->curws != last_cur) {
+		XChangeProperty(dpy, root, netatoms[NET_CURRENT_DESKTOP], XA_CARDINAL, 32,
+		                PropModeReplace, (unsigned char *)&cur, 1);
+		last_cur = m->curws;
+	}
+}
+
+static void
+publishfs(Client *c)
+{
+	unsigned char *data = NULL;
+	unsigned long len = 0, outlen = 0;
+	Atom full = netatoms[NET_WM_STATE_FULLSCREEN], *old, *out;
+	int i, found = 0;
+
+	if (getprop(c->win, netatoms[NET_WM_STATE], XA_ATOM, 64, &data, &len) != 32) {
+		if (data) XFree(data);
+		data = NULL;
+		len = 0;
+	}
+	old = (Atom *)data;
+	if (!(out = malloc((len + 1) * sizeof *out)))
+		die("out of memory");
+	for (i = 0; i < (int)len; i++) {
+		if (old[i] == full) {
+			found = 1;
+			continue;
+		}
+		out[outlen++] = old[i];
+	}
+	if (c->fullscreen && !found)
+		out[outlen++] = full;
+	if (outlen)
+		XChangeProperty(dpy, c->win, netatoms[NET_WM_STATE], XA_ATOM, 32,
+		                PropModeReplace, (unsigned char *)out, (int)outlen);
+	else
+		XDeleteProperty(dpy, c->win, netatoms[NET_WM_STATE]);
+	free(out);
+	if (data)
+		XFree(data);
+}
+
+static void
+readhints(Client *c)
+{
+	XSizeHints h;
+	long sup = 0;
+
+	c->minw = c->minh = c->maxw = c->maxh = 0;
+	if (!XGetWMNormalHints(dpy, c->win, &h, &sup))
+		return;
+	if (sup & PMinSize) {
+		c->minw = h.min_width;
+		c->minh = h.min_height;
+	}
+	if (sup & PMaxSize) {
+		c->maxw = h.max_width;
+		c->maxh = h.max_height;
+	}
+}
+
+static void
+readinputhint(Client *c)
+{
+	XWMHints *h = XGetWMHints(dpy, c->win);
+
+	c->takeinput = h ? (!(h->flags & InputHint) || h->input) : 1;
+	seturgent(c, h && (h->flags & XUrgencyHint));
+	if (h)
+		XFree(h);
+}
+
+static void
+fitfloathints(Client *c)
+{
+	if (c->minw) c->fw = MAX(c->fw, border_outset(c->minw, BORDER));
+	if (c->minh) c->fh = MAX(c->fh, border_outset(c->minh, BORDER));
+	c->fw = MAX(c->fw, MINFLOAT);
+	c->fh = MAX(c->fh, MINFLOAT);
+	if (c->maxw) c->fw = MIN(c->fw, border_outset(c->maxw, BORDER));
+	if (c->maxh) c->fh = MIN(c->fh, border_outset(c->maxh, BORDER));
+}
+
+/* ---- containers: columns, workspaces, floats -------------------------- */
+
+static Client *
+wintoclient(Window w)
+{
+	Client *c;
+
+	for (c = clients; c; c = c->allnext)
+		if (c->win == w || c->frame == w)
+			return c;
+	return NULL;
+}
+
+static int
+colcount(Column *col)
+{
+	Client *c;
+	int n = 0;
+
+	for (c = col->c; c; c = c->next)
+		n++;
+	return n;
+}
+
+static Client *
+colat(Column *col, int i)
+{
+	Client *c = col->c;
+
+	while (c && i-- > 0)
+		c = c->next;
+	return c;
+}
+
+static int
+colindex(Column *col, Client *t)
+{
+	Client *c;
+	int i = 0;
+
+	for (c = col->c; c; c = c->next, i++)
+		if (c == t)
+			return i;
+	return -1;
+}
+
+static void
+collink(Column *col, Client *c, int at)
+{
+	Client *x;
+	int i = 0;
+
+	if (at <= 0 || !col->c) {
+		c->next = col->c;
+		col->c = c;
+		return;
+	}
+	for (x = col->c; x->next && i < at - 1; x = x->next, i++)
+		;
+	c->next = x->next;
+	x->next = c;
+}
+
+static void
+colunlink(Column *col, Client *c)
+{
+	Client **p;
+
+	for (p = &col->c; *p && *p != c; p = &(*p)->next)
+		;
+	if (*p) {
+		*p = c->next;
+		c->next = NULL;
+	}
+}
+
+static void
+floatattach(Workspace *ws, Client *c)
+{
+	c->floating = 1;
+	c->next = ws->floats;
+	ws->floats = c;
+	ws->ffocus = c;
+	ws->layer = 1;
+}
+
+static void
+floatdetach(Workspace *ws, Client *c)
+{
+	Client **p;
+
+	for (p = &ws->floats; *p && *p != c; p = &(*p)->next)
+		;
+	if (!*p)
+		return;
+	*p = c->next;
+	c->next = NULL;
+	if (ws->ffocus == c) {
+		ws->ffocus = ws->floats;
+		ws->layer = ws->ffocus ? 1 : 0;
+	}
+}
+
+static Column *
+wsinscol(Workspace *ws, int at)
+{
+	if (!(ws->col = realloc(ws->col, (size_t)(ws->n + 1) * sizeof *ws->col)))
+		die("out of memory");
+	at = CLAMP(at, 0, ws->n);
+	memmove(&ws->col[at + 1], &ws->col[at], (size_t)(ws->n - at) * sizeof *ws->col);
+	memset(&ws->col[at], 0, sizeof ws->col[at]);
+	ws->n++;
+	return &ws->col[at];
+}
+
+static void
+wsclampsel(Workspace *ws)
+{
+	int n = ws->n ? colcount(&ws->col[ws->sel]) : 0;
+
+	if (ws->selwin >= n)
+		ws->selwin = n ? n - 1 : 0;
+}
+
+static void
+wsdelcol(Workspace *ws, int at)
+{
+	if (at < 0 || at >= ws->n)
+		return;
+	ws->col[at].c = NULL;
+	memmove(&ws->col[at], &ws->col[at + 1],
+	        (size_t)(ws->n - at - 1) * sizeof *ws->col);
+	memset(&ws->col[--ws->n], 0, sizeof ws->col[0]);
+	if (at < ws->sel)
+		ws->sel--;
+	ws->sel = CLAMP(ws->sel, 0, MAX(0, ws->n - 1));
+	wsclampsel(ws);
+}
+
+static void
+coladd(Workspace *ws, Client *c, int at)
+{
+	Column *col;
+
+	at = CLAMP(at, 0, ws->n);
+	col = wsinscol(ws, at);
+	col->prop = c->colprop > 0 ? c->colprop : COLW_PROP;
+	col->c = c;
+	c->next = NULL;
+	ws->sel = at;
+	ws->selwin = 0;
+	ws->layer = 0;
+}
+
+static void
+colrem(Column *col, Client *c)
+{
+	if (!col->maximized && colcount(col) == 1)
+		c->colprop = col->prop;
+	colunlink(col, c);
+}
+
+/* remove a window from workspace column ci, pruning the column if empty */
+static void
+wsunlink(Workspace *ws, int ci, Client *c)
+{
+	int was = colindex(&ws->col[ci], c);
+
+	colrem(&ws->col[ci], c);
+	if (!ws->col[ci].c)
+		wsdelcol(ws, ci);
+	else {
+		if (ci == ws->sel && was >= 0 && was < ws->selwin)
+			ws->selwin--;
+		wsclampsel(ws);
+	}
+}
+
+static int
+wsfind(Monitor *m, Client *c, int *ci, int *wi, int *flt)
+{
+	int i, j, k;
+	Client *x;
+
+	for (i = 0; i < m->nws; i++) {
+		for (x = m->ws[i].floats; x; x = x->next)
+			if (x == c) {
+				if (flt) *flt = 1;
+				return i;
+			}
+		for (j = 0; j < m->ws[i].n; j++)
+			if ((k = colindex(&m->ws[i].col[j], c)) >= 0) {
+				if (ci) *ci = j;
+				if (wi) *wi = k;
+				if (flt) *flt = 0;
+				return i;
+			}
+	}
+	return -1;
+}
+
+/* ---- geometry, frame clipping, scrolling & layout --------------------- */
+
+static void
+sendconfigure(Client *c)
+{
+	XConfigureEvent ce;
+
+	memset(&ce, 0, sizeof ce);
+	ce.type = ConfigureNotify;
+	ce.display = dpy;
+	ce.event = ce.window = c->win;
+	ce.x = c->cx + c->bw;
+	ce.y = c->cy + c->bw;
+	ce.width = c->cw;
+	ce.height = c->ch;
+	ce.border_width = c->bw;
+	ce.above = None;
+	XSendEvent(dpy, c->win, False, StructureNotifyMask, (XEvent *)&ce);
+}
+
+static void
+place(Client *c, int x, int y, int w, int h, int bw)
+{
+	Monitor *m = c->mon;
+	int gx = x, gy = y, gw = w, gh = h;
+	int innerx, innery, innerw, innerh;
+	int prevx = c->cx - c->gx, prevy = c->cy - c->gy;
+	XWindowChanges framechg, clientchg;
+	unsigned frame_mask = 0, client_mask = 0;
+	int moved = 0, grew;
+
+	/* clip frame to monitor work area; park off-screen if completely outside */
+	if (m) {
+		gx = MAX(x, m->x);
+		gy = MAX(y, m->y);
+		gw = MIN(x + w, m->x + m->w) - gx;
+		gh = MIN(y + h, m->y + m->h) - gy;
+		if (gw < 1 || gh < 1) { gx = gy = -1; gw = gh = 1; }
+	}
+	if (c->gx != gx || c->gy != gy || c->gw != gw || c->gh != gh) {
+		framechg = (XWindowChanges){ .x = gx, .y = gy, .width = gw, .height = gh };
+		frame_mask = CWX | CWY | CWWidth | CWHeight;
+		moved = 1;
+	}
+	innerw = MAX(1, border_inset(w, bw));
+	innerh = MAX(1, border_inset(h, bw));
+	innerx = x - gx;
+	innery = y - gy;
+	clientchg = (XWindowChanges){
+		.x = innerx, .y = innery, .width = innerw, .height = innerh, .border_width = bw
+	};
+	if (c->bw != bw) client_mask |= CWBorderWidth;
+	if (prevx != innerx) client_mask |= CWX;
+	if (prevy != innery) client_mask |= CWY;
+	if (c->cw != innerw) client_mask |= CWWidth;
+	if (c->ch != innerh) client_mask |= CWHeight;
+	if (client_mask) moved = 1;
+
+	/* grow client before expanding frame, shrink frame before shrinking client */
+	grew = innerw > c->cw || innerh > c->ch;
+	if (grew && client_mask) {
+		XConfigureWindow(dpy, c->win, client_mask, &clientchg);
+		client_mask = 0;
+	}
+	if (frame_mask) {
+		XConfigureWindow(dpy, c->frame, frame_mask, &framechg);
+		c->gx = gx; c->gy = gy; c->gw = gw; c->gh = gh;
+	}
+	if (client_mask)
+		XConfigureWindow(dpy, c->win, client_mask, &clientchg);
+	c->cx = x; c->cy = y; c->cw = innerw; c->ch = innerh; c->bw = bw;
+	if (moved)
+		sendconfigure(c);
+}
+
+static int
+colwidth(Workspace *ws, int i, Monitor *m)
+{
+	Column *col = &ws->col[i];
+	Client *c;
+	int view = m->w - 2 * GAP, w;
+
+	for (c = col->c; c; c = c->next)
+		if (c->fullscreen)
+			return m->w;
+	w = (int)(col->prop * view + 0.5);
+	return CLAMP(w, MINCOLW, view);
+}
+
+static void
+setcolwidth(Column *col, Monitor *m, int w)
+{
+	int view = m->w - 2 * GAP;
+
+	col->prop = (double)CLAMP(w, MINCOLW, view) / view;
+}
+
+static void
+setcolmax(Column *col, int on)
+{
+	if (on) {
+		if (!col->maximized) {
+			col->saved = col->prop;
+			col->maximized = 1;
+		}
+		col->prop = 1.0;
+	} else if (col->maximized) {
+		col->prop = col->saved > 0 ? col->saved : COLW_PROP;
+		col->maximized = 0;
+	}
+}
+
+static int
+colx(Workspace *ws, int i, Monitor *m)
+{
+	int j, x = 0;
+
+	for (j = 0; j < i; j++)
+		x += colwidth(ws, j, m) + GAP;
+	return x;
+}
+
+static void
+ensurevisible(Monitor *m)
+{
+	Workspace *ws = &m->ws[m->curws];
+	int view = m->w - 2 * GAP, x, w, total, mins = 0, maxs, first, last, keep = 0;
+
+	if (!ws->n || ws->sel < 0 || ws->sel >= ws->n) {
+		ws->scroll = 0;
+		ws->focushead = NULL;
+		ws->focusx = -1;
+		return;
+	}
+	total = colx(ws, ws->n, m) - GAP;
+	x = colx(ws, ws->sel, m);
+	w = colwidth(ws, ws->sel, m);
+
+	/* keep focused column stationary on screen when columns around it change */
+	if (ws->focusx >= 0 && ws->focushead == ws->col[ws->sel].c && ws->focusx != x) {
+		ws->scroll += x - ws->focusx;
+		keep = 1;
+	}
+	ws->focushead = ws->col[ws->sel].c;
+	ws->focusx = x;
+
+	if (!keep) {
+		if (w >= view) {
+			ws->scroll = x;
+			return;
+		}
+		if (x < ws->scroll)
+			ws->scroll = x;
+		if (x + w > ws->scroll + view)
+			ws->scroll = x + w - view;
+	}
+	first = colwidth(ws, 0, m);
+	last = colwidth(ws, ws->n - 1, m);
+	maxs = MAX(0, total - view);
+	if (first < view) mins = -(view - first) / 2;
+	if (last < view)  maxs += (view - last) / 2;
+	if (!keep && ws->scroll > maxs) ws->scroll = maxs;
+	if (ws->scroll < mins) ws->scroll = mins;
+}
+
+static void
+arrangecol(Workspace *ws, int ci, Monitor *m, int x, int areay,
+           int areaheight, Client *focused_tile)
+{
+	Column *col = &ws->col[ci];
+	int n = colcount(col), cw = colwidth(ws, ci, m);
+	struct { int minh, atmin; } fitbuf[64], *fit = fitbuf;
+	Client *c;
+	int k, avail, y, h, pinned = 0, autos_minh = 0, pin_num = 1, pin_den = 1;
+	int free_space, min_reserve, remaining, changed, auto_count, used_h, auto_i;
+	double weightsum;
+
+	if (!n)
+		return;
+	if (n > (int)LEN(fitbuf) && !(fit = calloc((size_t)n, sizeof *fit)))
+		die("out of memory");
+
+	avail = areaheight - (n - 1) * GAP;
+	for (c = col->c, k = 0; c; c = c->next, k++) {
+		fit[k].atmin = 0;
+		fit[k].minh = c->minh ? border_outset(c->minh, BORDER) : 1;
+		if (c->fixedh) {
+			pinned += c->fixedh;
+		} else {
+			autos_minh += fit[k].minh;
+			if (n == 1 || c->heightweight <= 0)
+				c->heightweight = 1.0;
+		}
+	}
+	if (pinned > 0 && pinned > avail - autos_minh) {
+		pin_num = MAX(0, avail - autos_minh);
+		pin_den = pinned;
+		pinned = pin_num;
+	}
+	free_space = avail - pinned;
+
+	for (min_reserve = 0;;) {
+		weightsum = 0;
+		auto_count = 0;
+		changed = 0;
+		for (c = col->c, k = 0; c; c = c->next, k++)
+			if (!c->fixedh && !fit[k].atmin) {
+				weightsum += c->heightweight;
+				auto_count++;
+			}
+		if (weightsum <= 0)
+			break;
+		for (c = col->c, k = 0; c; c = c->next, k++)
+			if (!c->fixedh && !fit[k].atmin &&
+			    (int)((free_space - min_reserve) * c->heightweight / weightsum + 0.5) < fit[k].minh) {
+				fit[k].atmin = 1;
+				min_reserve += fit[k].minh;
+				changed = 1;
+			}
+		if (!changed)
+			break;
+	}
+
+	remaining = free_space - min_reserve;
+	used_h = 0;
+	auto_i = 0;
+	y = areay;
+	for (c = col->c, k = 0; c; c = c->next, k++) {
+		if (c->fixedh)
+			h = (int)(((long)c->fixedh * pin_num) / pin_den);
+		else if (fit[k].atmin)
+			h = fit[k].minh;
+		else if (++auto_i == auto_count)
+			h = remaining - used_h;
+		else {
+			h = (int)(remaining * c->heightweight / weightsum + 0.5);
+			used_h += h;
+		}
+		h = CLAMP(h, 1, MAX(1, areaheight - (y - areay)));
+		if (c->fullscreen)
+			place(c, c == focused_tile ? m->x : x, m->y, m->w, m->h, FS_BORDER);
+		else
+			place(c, x, y, cw, h, BORDER);
+		y += h + GAP;
+	}
+	if (fit != fitbuf)
+		free(fit);
+}
+
+static void
+raisefloats(Monitor *m)
+{
+	Workspace *ws;
+	Client *c;
+
+	if (!m)
+		return;
+	ws = &m->ws[m->curws];
+	for (c = ws->floats; c; c = c->next)
+		XRaiseWindow(dpy, c->frame);
+	if (ws->ffocus)
+		XRaiseWindow(dpy, ws->ffocus->frame);
+	if (sel && sel->mon == m && sel->fullscreen)
+		XRaiseWindow(dpy, sel->frame);
+}
+
+static void
+arrange(Monitor *m)
+{
+	Workspace *ws;
+	Client *focused_tile, *c;
+	int x, areay, areaheight, i, w, h, keepw, keeph;
+
+	if (!m)
+		return;
+	ws = &m->ws[m->curws];
+	focused_tile = (ws->n && ws->sel >= 0 && ws->sel < ws->n)
+	               ? colat(&ws->col[ws->sel], ws->selwin) : NULL;
+	x = m->x + GAP - ws->scroll;
+	areay = m->y + GAP;
+	areaheight = m->h - 2 * GAP;
+
+	for (i = 0; i < ws->n; i++) {
+		arrangecol(ws, i, m, x, areay, areaheight, focused_tile);
+		x += colwidth(ws, i, m) + GAP;
+	}
+	for (c = ws->floats; c; c = c->next) {
+		if (c->fullscreen) {
+			place(c, m->x, m->y, m->w, m->h, FS_BORDER);
+			continue;
+		}
+		if (!c->fw) {
+			c->fw = (int)(m->w * FLOATW_PROP);
+			c->fh = (int)(m->h * FLOATH_PROP);
+			c->fx = m->x + (m->w - c->fw) / 2;
+			c->fy = m->y + (m->h - c->fh) / 2;
+		}
+		w = MIN(c->fw, m->w);
+		h = MIN(c->fh, m->h);
+		if (c->minw && w < border_outset(c->minw, BORDER))
+			w = MIN(border_outset(c->minw, BORDER), m->w);
+		if (c->minh && h < border_outset(c->minh, BORDER))
+			h = MIN(border_outset(c->minh, BORDER), m->h);
+		if (c->maxw) w = MIN(w, border_outset(c->maxw, BORDER));
+		if (c->maxh) h = MIN(h, border_outset(c->maxh, BORDER));
+		keepw = on_screen_minimum(c->fw);
+		keeph = on_screen_minimum(c->fh);
+		c->fx = CLAMP(c->fx, m->x + keepw - c->fw, m->x + m->w - keepw);
+		c->fy = CLAMP(c->fy, m->y + keeph - c->fh, m->y + m->h - keeph);
+		place(c, c->fx, c->fy, w, h, BORDER);
+	}
+	raisefloats(m);
+	XFlush(dpy);
+}
+
+/* ---- debug state dump (make DEBUG=1, VSWM_DUMP=1) ---------------------- */
+
+#ifdef VSWM_CHECK
+static void
+dumpstate(void)
+{
+	Monitor *m;
+	Workspace *ws;
+	Column *col;
+	Client *c;
+	char *name;
+	int i, j, k;
+
+	if (!getenv("VSWM_DUMP")) return;
+	for (i = 0; i < nmons; i++) {
+		m = &mons[i]; ws = &m->ws[m->curws];
+		printf("mon%d work=%d,%d %dx%d box=%d,%d %dx%d curws=%d nws=%d%s\n", i,
+		       m->x, m->y, m->w, m->h, m->headx, m->heady, m->headw, m->headh,
+		       m->curws, m->nws, m == selmon ? " SELMON" : "");
+		printf("  ws%d n=%d sel=%d selwin=%d layer=%d scroll=%d%s\n",
+		       m->curws, ws->n, ws->sel, ws->selwin, ws->layer, ws->scroll,
+		       ws->ffocus ? " ffocus=yes" : "");
+		for (j = 0; j < ws->n; j++) {
+			col = &ws->col[j];
+			printf("  col%d prop=%.4f w=%d max=%d%s\n", j, col->prop,
+			       colwidth(ws, j, m), col->maximized, j == ws->sel ? " SEL" : "");
+			for (c = col->c, k = 0; c; c = c->next, k++) {
+				int x0 = c->cx, y0 = c->cy;
+				int x1 = x0 + c->cw + 2 * c->bw, y1 = y0 + c->ch + 2 * c->bw;
+				const char *clip = "inside";
+				if (x0 < m->x || y0 < m->y || x1 > m->x + m->w || y1 > m->y + m->h)
+					clip = (x1 <= m->x || x0 >= m->x + m->w ||
+					        y1 <= m->y || y0 >= m->y + m->h) ? "away" : "clipped";
+				name = NULL; XFetchName(dpy, c->win, &name);
+				printf("    %-5s %-16s box=%d,%d %dx%d bw=%d mh=%d clip=%s%s%s\n",
+				       (j == ws->sel && k == ws->selwin) ? "win*" : "win",
+				       name ? name : "-", x0, y0, x1 - x0, y1 - y0, c->bw, c->fixedh,
+				       clip, c == sel ? " SEL" : "", c->fullscreen ? " FS" : "");
+				if (name) XFree(name);
+			}
+		}
+		for (c = ws->floats; c; c = c->next) {
+			name = NULL; XFetchName(dpy, c->win, &name);
+			printf("    float %-16s at=%d,%d %dx%d mh=%d%s\n", name ? name : "-",
+			       c->fx, c->fy, c->fw, c->fh, c->fixedh, c == ws->ffocus ? " FFOCUS" : "");
+			if (name) XFree(name);
+		}
+	}
+	fflush(stdout);
+}
+#else
+#define dumpstate() ((void)0)
+#endif
+
+/* ---- monitors & EWMH struts ------------------------------------------- */
+
+static XineramaScreenInfo *
+querymons(int *n)
+{
+	XineramaScreenInfo *out;
+
+	if (XineramaIsActive(dpy))
+		return XineramaQueryScreens(dpy, n);
+	if (!(out = malloc(sizeof *out)))
+		return NULL;
+	*out = (XineramaScreenInfo){
+		.width = (short)DisplayWidth(dpy, screen),
+		.height = (short)DisplayHeight(dpy, screen),
+	};
+	*n = 1;
+	return out;
+}
+
+static int
+uniquemons(XineramaScreenInfo *info, int n)
+{
+	int i, j, k = 0;
+
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < k; j++)
+			if (info[j].x_org == info[i].x_org && info[j].y_org == info[i].y_org &&
+			    info[j].width == info[i].width && info[j].height == info[i].height)
+				break;
+		if (j == k)
+			info[k++] = info[i];
+	}
+	return k;
+}
+
+static void
+initmon(Monitor *m, int x, int y, int w, int h)
+{
+	memset(m, 0, sizeof *m);
+	m->headx = x;
+	m->heady = y;
+	m->headw = w;
+	m->headh = h;
+	m->nws = 1;
+}
+
+static int
+dockdrop(Window w)
+{
+	int i;
+
+	for (i = 0; i < ndocks; i++)
+		if (docks[i].w == w) {
+			docks[i] = docks[--ndocks];
+			return 1;
+		}
+	return 0;
+}
+
+static int
+dockupdate(Window w, int forget)
+{
+	unsigned char *prop = NULL;
+	unsigned long count = 0;
+	int i, valid = 0, partial = 0, strut[12] = {0};
+
+	if (forget)
+		return dockdrop(w);
+	if (getprop(w, netatoms[NET_WM_STRUT_PARTIAL], XA_CARDINAL, 12, &prop, &count) == 32
+	    && count >= 12) {
+		valid = partial = 1;
+	} else {
+		if (prop) XFree(prop);
+		prop = NULL;
+		if (getprop(w, netatoms[NET_WM_STRUT], XA_CARDINAL, 4, &prop, &count) == 32
+		    && count >= 4)
+			valid = 1;
+	}
+	if (valid)
+		for (i = 0; i < (partial ? 12 : 4); i++)
+			strut[i] = (int)((long *)prop)[i];
+	if (prop)
+		XFree(prop);
+	if (!valid)
+		return dockdrop(w);
+	for (i = 0; i < ndocks && docks[i].w != w; i++)
+		;
+	if (i == ndocks) {
+		if (ndocks >= NSTRUT)
+			return 0;
+		i = ndocks++;
+		docks[i].w = w;
+	}
+	memcpy(docks[i].strut, strut, sizeof strut);
+	docks[i].partial = partial;
+	return 1;
+}
+
+static int
+rangeoverlap(int start, int len, int first, int last)
+{
+	return len > 0 && first <= last && start <= last && start + len - 1 >= first;
+}
+
+static void
+applystruts(void)
+{
+	Monitor *m;
+	int i, k, l, r, t, b;
+	int sw = DisplayWidth(dpy, screen), sh = DisplayHeight(dpy, screen);
+
+	for (i = 0; i < nmons; i++) {
+		m = &mons[i];
+		l = r = t = b = 0;
+		for (k = 0; k < ndocks; k++) {
+			if (m->headx == 0 && docks[k].strut[0] > 0 &&
+			    (!docks[k].partial ||
+			     rangeoverlap(m->heady, m->headh, docks[k].strut[4], docks[k].strut[5])))
+				l = MAX(l, docks[k].strut[0]);
+			if (m->headx + m->headw == sw && docks[k].strut[1] > 0 &&
+			    (!docks[k].partial ||
+			     rangeoverlap(m->heady, m->headh, docks[k].strut[6], docks[k].strut[7])))
+				r = MAX(r, docks[k].strut[1]);
+			if (m->heady == 0 && docks[k].strut[2] > 0 &&
+			    (!docks[k].partial ||
+			     rangeoverlap(m->headx, m->headw, docks[k].strut[8], docks[k].strut[9])))
+				t = MAX(t, docks[k].strut[2]);
+			if (m->heady + m->headh == sh && docks[k].strut[3] > 0 &&
+			    (!docks[k].partial ||
+			     rangeoverlap(m->headx, m->headw, docks[k].strut[10], docks[k].strut[11])))
+				b = MAX(b, docks[k].strut[3]);
+		}
+		m->x = m->headx + l;
+		m->y = m->heady + t;
+		m->w = MAX(1, m->headw - l - r);
+		m->h = MAX(1, m->headh - t - b);
+	}
+}
+
+static void
+updatestruts(Window w, int forget)
+{
+	int i;
+
+	if (!dockupdate(w, forget))
+		return;
+	applystruts();
+	publishworkarea();
+	for (i = 0; i < nmons; i++) {
+		ensurevisible(&mons[i]);
+		arrange(&mons[i]);
+	}
+}
+
+static int
+docktype(Window w)
+{
+	if (hasatom(w, netatoms[NET_WM_WINDOW_TYPE],
+	            netatoms[NET_WM_WINDOW_TYPE_DESKTOP]))
+		return DesktopType;
+	if (hasatom(w, netatoms[NET_WM_WINDOW_TYPE],
+	            netatoms[NET_WM_WINDOW_TYPE_DOCK]))
+		return DockType;
+	return 0;
+}
+
+static void
+mapdock(Window w, int type)
+{
+	XSelectInput(dpy, w, PropertyChangeMask);
+	XMapWindow(dpy, w);
+	if (type == DesktopType)
+		XLowerWindow(dpy, w);
+}
+
+static void
+setupmons(void)
+{
+	int i, n = 0;
+	XineramaScreenInfo *info = querymons(&n);
+
+	n = info ? uniquemons(info, n) : 0;
+	nmons = MIN(n, MAXMON);
+	for (i = 0; i < nmons; i++)
+		initmon(&mons[i], info[i].x_org, info[i].y_org,
+		        info[i].width, info[i].height);
+	if (info)
+		XFree(info);
+	if (!nmons) {
+		initmon(&mons[0], 0, 0, DisplayWidth(dpy, screen),
+		        DisplayHeight(dpy, screen));
+		nmons = 1;
+	}
+	selmon = &mons[0];
+	applystruts();
+}
+
+static void
+wstail(Monitor *m)
+{
+	Workspace *ws;
+
+	/* every monitor keeps an empty workspace at the tail */
+	if (!m || m->nws < 1 || m->nws >= MAXWS)
+		return;
+	ws = &m->ws[m->nws - 1];
+	if (ws->n || ws->floats)
+		memset(&m->ws[m->nws++], 0, sizeof *ws);
+}
+
+static void
+migratemon(Monitor *from, Monitor *to)
+{
+	Workspace *tw = &to->ws[to->curws], *ws;
+	Column *nc;
+	Client *c;
+	int j;
+
+	for (j = 0; j < from->nws; j++) {
+		ws = &from->ws[j];
+		while (ws->n) {
+			nc = wsinscol(tw, tw->n);
+			*nc = ws->col[0];
+			for (c = nc->c; c; c = c->next)
+				c->mon = to;
+			wsdelcol(ws, 0);
+		}
+		while ((c = ws->floats)) {
+			ws->floats = c->next;
+			c->mon = to;
+			floatattach(tw, c);
+		}
+		free(ws->col);
+		memset(ws, 0, sizeof *ws);
+		ws->focusx = -1;
+	}
+	wstail(to);
+	from->curws = 0;
+}
+
+static int
+matchhead(Monitor *m, XineramaScreenInfo *heads, int count, int pass, int *used)
+{
+	int i;
+
+	for (i = 0; i < count; i++) {
+		if (used[i])
+			continue;
+		if (pass == 0 && (m->headx != heads[i].x_org || m->heady != heads[i].y_org ||
+		                  m->headw != heads[i].width || m->headh != heads[i].height))
+			continue;
+		if (pass == 1 && (m->headw != heads[i].width || m->headh != heads[i].height))
+			continue;
+		if (pass == 2 && (m->headx != heads[i].x_org || m->heady != heads[i].y_org))
+			continue;
+		used[i] = 1;
+		return i;
+	}
+	return -1;
+}
+
+static int
+recheckmons(void)
+{
+	int i, j, k, n = 0, pass, headcount, fallback = -1, changed = 0;
+	int matched[MAXMON], used[MAXMON], oldselidx = 0, newselidx = -1;
+	int newfallback = -1;
+	Monitor kept[MAXMON];
+	XineramaScreenInfo *heads = querymons(&n);
+
+	n = heads ? uniquemons(heads, n) : 0;
+	if (!heads || n <= 0) {
+		if (heads) XFree(heads);
+		return 0;
+	}
+	headcount = MIN(n, MAXMON);
+	if (selmon >= mons && selmon < mons + nmons)
+		oldselidx = (int)(selmon - mons);
+	for (j = 0; j < nmons; j++) matched[j] = -1;
+	for (i = 0; i < headcount; i++)  used[i] = 0;
+
+	for (pass = 0; pass < 3; pass++)
+		for (j = 0; j < nmons; j++)
+			if (matched[j] < 0 && (i = matchhead(&mons[j], heads, headcount, pass, used)) >= 0)
+				matched[j] = i;
+
+	for (j = 0; j < nmons; j++) {
+		if (matched[j] < 0)
+			continue;
+		if (fallback < 0)
+			fallback = j;
+		i = matched[j];
+		if (mons[j].headx != heads[i].x_org || mons[j].heady != heads[i].y_org ||
+		    mons[j].headw != heads[i].width || mons[j].headh != heads[i].height)
+			changed = 1;
+		mons[j].headx = heads[i].x_org;
+		mons[j].heady = heads[i].y_org;
+		mons[j].headw = heads[i].width;
+		mons[j].headh = heads[i].height;
+	}
+	if (fallback < 0)
+		fallback = 0;
+	for (j = 0; j < nmons; j++)
+		if (matched[j] < 0 && j != fallback) {
+			migratemon(&mons[j], &mons[fallback]);
+			changed = 1;
+		}
+	for (j = 0, i = 0; i < nmons; i++)
+		if (matched[i] >= 0) {
+			kept[j] = mons[i];
+			if (i == oldselidx)
+				newselidx = j;
+			if (i == fallback)
+				newfallback = j;
+			j++;
+		}
+	if (j == 0) {
+		kept[j] = mons[0];
+		if (oldselidx == 0)
+			newselidx = 0;
+		if (fallback == 0)
+			newfallback = 0;
+		j++;
+	}
+	memcpy(mons, kept, (size_t)j * sizeof kept[0]);
+	nmons = j;
+
+	for (i = 0; i < headcount; i++)
+		if (!used[i] && nmons < MAXMON) {
+			initmon(&mons[nmons++], heads[i].x_org, heads[i].y_org,
+			        heads[i].width, heads[i].height);
+			changed = 1;
+		}
+	XFree(heads);
+	if (!changed)
+		return 0;
+
+	for (i = 0; i < nmons; i++) {
+		for (j = 0; j < mons[i].nws; j++) {
+			Workspace *ws = &mons[i].ws[j];
+			Client *c;
+			for (c = ws->floats; c; c = c->next)
+				c->mon = &mons[i];
+			for (k = 0; k < ws->n; k++)
+				for (c = ws->col[k].c; c; c = c->next)
+					c->mon = &mons[i];
+			ws->focushead = NULL;
+			ws->focusx = -1;
+			ws->scroll = 0;
+		}
+		if (mons[i].curws >= mons[i].nws)
+			mons[i].curws = 0;
+	}
+	selmon = &mons[newselidx >= 0 ? newselidx : (newfallback >= 0 ? newfallback : 0)];
+	applystruts();
+	return 1;
+}
+
+static Monitor *
+mondir(Monitor *m, int dx, int dy)
+{
+	Monitor *best = NULL;
+	int i, e, bestedge = 0;
+
+	for (i = 0; i < nmons; i++) {
+		Monitor *o = &mons[i];
+		if (o == m)
+			continue;
+		if (dx) {
+			e = dx > 0 ? o->x - (m->x + m->w) : m->x - (o->x + o->w);
+			if (e < 0 || o->y >= m->y + m->h || o->y + o->h <= m->y)
+				continue;
+		} else {
+			e = dy > 0 ? o->y - (m->y + m->h) : m->y - (o->y + o->h);
+			if (e < 0 || o->x >= m->x + m->w || o->x + o->w <= m->x)
+				continue;
+		}
+		if (!best || e < bestedge) {
+			best = o;
+			bestedge = e;
+		}
+	}
+	return best;
+}
+
+/* ---- focus, workspace switching & client lifecycle -------------------- */
+
+static Client *
+focused(Monitor *m)
+{
+	Workspace *ws;
+
+	if (!m)
+		return NULL;
+	ws = &m->ws[m->curws];
+	if (ws->layer && ws->ffocus)
+		return ws->ffocus;
+	return ws->n ? colat(&ws->col[ws->sel], ws->selwin) : ws->ffocus;
+}
+
+static void
+applyfocus(Monitor *m)
+{
+	Client *c, *old = sel;
+
+	if (!m)
+		return;
+	selmon = m;
+	publishworkarea();
+	c = focused(m);
+	if (old && old != c)
+		XSetWindowBorder(dpy, old->win, old->urgent ? colurgent : colnormal);
+	if (!c) {
+		sel = NULL;
+		XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
+		XDeleteProperty(dpy, root, netatoms[NET_ACTIVE_WINDOW]);
+		return;
+	}
+	sel = c;
+	if (c->urgent)
+		seturgent(c, 0);
+	if (!c->hidden) {
+		if (c->takefocus && old != c)
+			sendproto(c->win, wmatoms[WM_TAKE_FOCUS]);
+		if (c->takeinput)
+			XSetInputFocus(dpy, c->win, RevertToPointerRoot, CurrentTime);
+		XChangeProperty(dpy, root, netatoms[NET_ACTIVE_WINDOW], XA_WINDOW, 32,
+		                PropModeReplace, (unsigned char *)&c->win, 1);
+	}
+	XSetWindowBorder(dpy, c->win, colfocus);
+	if (c->fullscreen || c->floating)
+		XRaiseWindow(dpy, c->frame);
+}
+
+static void
+setvisible(Client *c, int vis)
+{
+	if (vis == !c->hidden)
+		return;
+	if (vis) XMapWindow(dpy, c->frame);
+	else     XUnmapWindow(dpy, c->frame);
+	c->hidden = !vis;
+}
+
+static void
+syncmap(Monitor *m)
+{
+	int i, j;
+	Client *c;
+
+	for (i = 0; i < m->nws; i++) {
+		int vis = (m->curws == i);
+		Workspace *ws = &m->ws[i];
+		for (j = 0; j < ws->n; j++)
+			for (c = ws->col[j].c; c; c = c->next)
+				setvisible(c, vis);
+		for (c = ws->floats; c; c = c->next)
+			setvisible(c, vis);
+	}
+}
+
+static void
+rearrange(Monitor *m)
+{
+	ensurevisible(m);
+	arrange(m);
+	syncmap(m);
+	raisefloats(m);
+}
+
+static void
+relayout(Monitor *m)
+{
+	rearrange(m);
+	applyfocus(m);
+	publishdesktops();
+}
+
+static void
+wsprune(Monitor *m, int at)
+{
+	if (at < 0 || at >= m->nws - 1 || at == m->curws ||
+	    m->ws[at].n || m->ws[at].floats)
+		return;
+	free(m->ws[at].col);
+	memmove(&m->ws[at], &m->ws[at + 1],
+	        (size_t)(m->nws - at - 1) * sizeof *m->ws);
+	memset(&m->ws[--m->nws], 0, sizeof m->ws[0]);
+	if (m->curws > at)
+		m->curws--;
+}
+
+static void
+switch_workspace(Monitor *m, int idx, int bottom)
+{
+	Workspace *ws;
+	int old, n;
+
+	if (!m || idx < 0)
+		return;
+	if (idx >= m->nws)
+		idx = m->nws - 1;
+	old = m->curws;
+	m->curws = idx;
+	ws = &m->ws[idx];
+	if (ws->sel >= ws->n)
+		ws->sel = ws->n ? ws->n - 1 : 0;
+	n = ws->n ? colcount(&ws->col[ws->sel]) : 0;
+	if (ws->selwin >= n)
+		ws->selwin = (bottom && n) ? n - 1 : 0;
+	wstail(m);
+	wsprune(m, old);
+	relayout(m);
+}
+
+static void
+focusclient(Client *c)
+{
+	Monitor *m;
+	int wsi, ci = 0, wi = 0, fl = 0;
+
+	if (!c || !(m = c->mon) || (wsi = wsfind(m, c, &ci, &wi, &fl)) < 0)
+		return;
+	if (fl) {
+		m->ws[wsi].ffocus = c;
+		m->ws[wsi].layer = 1;
+	} else {
+		m->ws[wsi].sel = ci;
+		m->ws[wsi].selwin = wi;
+		m->ws[wsi].layer = 0;
+	}
+	if (wsi != m->curws)
+		switch_workspace(m, wsi, 0);
+	else
+		relayout(m);
+}
+
+static int
+shouldfloat(Window w, Workspace *ws, int fullscreen)
+{
+	static const int types[] = {
+		NET_WM_WINDOW_TYPE_DIALOG, NET_WM_WINDOW_TYPE_UTILITY
+	};
+	Window trans = None;
+	XSizeHints h;
+	long r;
+	size_t i;
+
+	if (fullscreen)
+		return 0;
+	if (XGetTransientForHint(dpy, w, &trans) && trans != None &&
+	    (ws->n || ws->floats))
+		return 1;
+	for (i = 0; i < LEN(types); i++)
+		if (hasatom(w, netatoms[NET_WM_WINDOW_TYPE], netatoms[types[i]]))
+			return 1;
+	if (!XGetWMNormalHints(dpy, w, &h, &r) || !(h.flags & PMaxSize) ||
+	    h.max_width <= 0 || h.max_height <= 0)
+		return 0;
+	if (h.max_width < AUTOFLOAT_MAXW && h.max_height < AUTOFLOAT_MAXH)
+		return 1;
+	return (h.flags & PMinSize) && h.min_width == h.max_width &&
+	       h.min_height == h.max_height;
+}
+
+static void
+fullscreenwidth(Client *c, int on)
+{
+	Monitor *m = c->mon;
+	Column *col;
+	int colidx, wsidx, isfloat = 0;
+
+	if (!m || (wsidx = wsfind(m, c, &colidx, NULL, &isfloat)) < 0 || isfloat)
+		return;
+	col = &m->ws[wsidx].col[colidx];
+	if (on) {
+		if (!col->maximized)
+			c->fsmaximized = 1;
+		setcolmax(col, 1);
+	} else if (c->fsmaximized) {
+		c->fsmaximized = 0;
+		setcolmax(col, 0);
+	}
+}
+
+static void
+manage(Window w, XWindowAttributes *attrs)
+{
+	/* dwm semantics: any button focuses (wheel included); replay press. */
+	static const unsigned int btns[] = {
+		Button1, Button2, Button3, Button4, Button5
+	};
+	unsigned int mods[] = { 0, LockMask, numlockmask, numlockmask | LockMask };
+	Monitor *m = selmon ? selmon : &mons[0];
+	Workspace *ws = &m->ws[m->curws];
+	XSetWindowAttributes frameattr = { .background_pixmap = None,
+		.event_mask = SubstructureRedirectMask | SubstructureNotifyMask };
+	long extents[4] = { BORDER, BORDER, BORDER, BORDER }, wmstate[2] = { 1, None };
+	Client *c, **tail;
+	size_t i, j;
+
+	if (!(c = calloc(1, sizeof *c)))
+		die("out of memory");
+	c->win = w;
+	c->mon = m;
+	c->hidden = 1;
+	c->cx = c->cy = c->cw = c->ch = -1;
+	for (tail = &clients; *tail; tail = &(*tail)->allnext)
+		;
+	*tail = c;
+
+	/* reparent into a borderless frame to clip overflow at monitor seams */
+	c->frame = XCreateWindow(dpy, root, 0, 0, 1, 1, 0, CopyFromParent, InputOutput,
+	                         CopyFromParent, CWBackPixmap | CWEventMask, &frameattr);
+	XReparentWindow(dpy, w, c->frame, 0, 0);
+	XMapWindow(dpy, w);
+
+	for (i = 0; i < LEN(mods); i++)
+		for (j = 0; j < LEN(btns); j++)
+			XGrabButton(dpy, btns[j], mods[i], w, False,
+			            ButtonPressMask | ButtonReleaseMask,
+			            GrabModeSync, GrabModeAsync, None, None);
+
+	XSelectInput(dpy, w, PropertyChangeMask);
+	c->takefocus = hasatom(w, wmatoms[WM_PROTOCOLS], wmatoms[WM_TAKE_FOCUS]);
+	readinputhint(c);
+	c->fullscreen = hasatom(w, netatoms[NET_WM_STATE],
+	                        netatoms[NET_WM_STATE_FULLSCREEN]);
+	publishfs(c);
+
+	if (shouldfloat(w, ws, c->fullscreen)) {
+		floatattach(ws, c);
+		c->heightweight = 1.0;
+		readhints(c);
+		c->fw = border_outset(attrs->width, BORDER);
+		c->fh = border_outset(attrs->height, BORDER);
+		fitfloathints(c);
+		c->fx = m->x + (m->w - c->fw) / 2;
+		c->fy = m->y + (m->h - c->fh) / 2;
+	} else {
+		coladd(ws, c, ws->n ? ws->sel + 1 : 0);
+	}
+	if (c->fullscreen)
+		fullscreenwidth(c, 1);
+
+	setborder(c);
+	XChangeProperty(dpy, w, netatoms[NET_FRAME_EXTENTS], XA_CARDINAL, 32,
+	                PropModeReplace, (unsigned char *)extents, 4);
+	XChangeProperty(dpy, w, wmatoms[WM_STATE], wmatoms[WM_STATE], 32,
+	                PropModeReplace, (unsigned char *)wmstate, 2);
+	wstail(m);
+	relayout(m);
+	publishclients();
+}
+
+static void
+unmanage(Client *c, int destroyed)
+{
+	Monitor *m = c->mon;
+	Workspace *ws;
+	Client **link;
+	int wsidx, colidx = 0, winidx = 0, isfloat = 0, wassel = (c == sel);
+
+	if (!m)
+		return;
+	if (mouse.client == c)
+		mouse.active = 0;
+	for (link = &clients; *link && *link != c; link = &(*link)->allnext)
+		;
+	if (*link)
+		*link = c->allnext;
+	if (wassel)
+		sel = NULL;
+
+	if (!destroyed) {
+		long wmstate = 0;
+		XSelectInput(dpy, c->win, NoEventMask);
+		XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
+		XSetWindowBorderWidth(dpy, c->win, 0);
+		XReparentWindow(dpy, c->win, root, c->cx, c->cy);
+		XChangeProperty(dpy, c->win, wmatoms[WM_STATE], wmatoms[WM_STATE], 32,
+		                PropModeReplace, (unsigned char *)&wmstate, 1);
+	}
+	XDestroyWindow(dpy, c->frame);
+	if (dockupdate(c->win, 1))
+		applystruts();
+
+	if ((wsidx = wsfind(m, c, &colidx, &winidx, &isfloat)) >= 0) {
+		ws = &m->ws[wsidx];
+		if (isfloat)
+			floatdetach(ws, c);
+		else {
+			if (ws->focushead == c)
+				ws->focushead = NULL;
+			wsunlink(ws, colidx, c);
+		}
+	}
+	free(c);
+	if (shutting_down)
+		return;
+	publishclients();
+	if (m == selmon || wassel)
+		relayout(m);
+	else
+		rearrange(m);
+}
+
+static void
+fullscreen_off(Client *c)
+{
+	fullscreenwidth(c, 0);
+	c->fullscreen = c->fswasfloat = c->fsexpelled = 0;
+	c->fsanchorwin = None;
+	publishfs(c);
+}
+
+static void
+togglefloating(Client *c)
+{
+	Monitor *m = c->mon;
+	Workspace *ws;
+	int wsidx, colidx = 0, winidx = 0, isfloat = 0;
+
+	if (!m || (wsidx = wsfind(m, c, &colidx, &winidx, &isfloat)) < 0)
+		return;
+	ws = &m->ws[wsidx];
+	if (!isfloat) {
+		if (c->fullscreen)
+			fullscreen_off(c);
+		wsunlink(ws, colidx, c);
+		floatattach(ws, c);
+	} else {
+		floatdetach(ws, c);
+		c->floating = 0;
+		coladd(ws, c, ws->n ? ws->sel + 1 : 0);
+	}
+	relayout(m);
+}
+
+/* niri keeps multi-tile fullscreen only in tabbed mode: give such a window its own column */
+static void
+fsexpel(Client *c, Monitor *m)
+{
+	Workspace *ws;
+	Column *col;
+	Client *sibling;
+	int wsidx, colidx = 0, winidx = 0, isfloat = 0;
+
+	if ((wsidx = wsfind(m, c, &colidx, &winidx, &isfloat)) < 0 || isfloat)
+		return;
+	ws = &m->ws[wsidx];
+	col = &ws->col[colidx];
+	if (colcount(col) < 2)
+		return;
+	c->fsfromcol = colidx;
+	c->fsfromwin = winidx;
+	c->fsexpelled = 1;
+	sibling = col->c == c ? c->next : col->c;
+	c->fsanchorwin = sibling ? sibling->win : None;
+	colunlink(col, c);
+	coladd(ws, c, ws->n);
+	if (ws->focushead == c) {
+		ws->focushead = NULL;
+		ws->focusx = -1;
+	}
+}
+
+/* put the window back into the column it came from when it stops being fullscreen */
+static void
+fsrestore(Client *c, Monitor *m)
+{
+	Workspace *ws;
+	Column *col;
+	Client *anchorclient;
+	int anchorws, floorws, colidx = 0, winidx = 0, isfloat = 0;
+	int anchorcol = 0, anchorfloat = 0;
+
+	Window anchorwin = c->fsanchorwin;
+
+	c->fsexpelled = 0;
+	c->fsanchorwin = None;
+	if ((floorws = wsfind(m, c, &colidx, &winidx, &isfloat)) < 0 || isfloat)
+		return;
+	ws = &m->ws[floorws];
+	col = &ws->col[colidx];
+	colunlink(col, c);
+	if (!col->c) {
+		wsdelcol(ws, colidx);
+		if (c->fsfromcol > colidx)
+			c->fsfromcol--;
+	}
+	if (anchorwin && (anchorclient = wintoclient(anchorwin))) {
+		anchorws = wsfind(m, anchorclient, &anchorcol, NULL, &anchorfloat);
+		if (anchorws == floorws && !anchorfloat)
+			c->fsfromcol = anchorcol;
+	}
+	if (!ws->n) {
+		col = wsinscol(ws, 0);
+		col->prop = c->colprop > 0 ? c->colprop : COLW_PROP;
+		col->c = c;
+		c->next = NULL;
+		ws->sel = ws->selwin = 0;
+		return;
+	}
+	c->fsfromcol = CLAMP(c->fsfromcol, 0, ws->n - 1);
+	col = &ws->col[c->fsfromcol];
+	c->fsfromwin = CLAMP(c->fsfromwin, 0, colcount(col));
+	collink(col, c, c->fsfromwin);
+	ws->sel = c->fsfromcol;
+	ws->selwin = c->fsfromwin;
+}
+
+static void
+setfullscreen(Client *c, int on)
+{
+	Monitor *m = c->mon;
+
+	if (!m || on == c->fullscreen)
+		return;
+	if (c->floating) {
+		if (!on)
+			return;
+		c->fswasfloat = 1;
+		togglefloating(c);
+	} else if (!on && c->fswasfloat) {
+		fullscreen_off(c);
+		togglefloating(c);
+		return;
+	}
+	if (on && !c->fullscreen) {
+		fsexpel(c, m);
+	} else if (!on && c->fullscreen && c->fsexpelled) {
+		fullscreenwidth(c, 0);
+		fsrestore(c, m);
+		c->fullscreen = 0;
+		publishfs(c);
+		relayout(m);
+		return;
+	}
+	fullscreenwidth(c, on);
+	c->fullscreen = on;
+	publishfs(c);
+	relayout(m);
+}
+
+/* ---- height calculation & actions ------------------------------------ */
+
+static void
+autosonly(Column *col)
+{
+	Client *x;
+
+	/* Only the ratios of the weights matter, so use the current outer heights. */
+	for (x = col->c; x; x = x->next) {
+		x->heightweight = MAX(1, border_outset(x->ch, BORDER));
+		x->fixedh = 0;
+	}
+}
+
+static void
+setwinheight(Monitor *m, Column *col, Client *c, int h)
+{
+	Client *x;
+	int n = colcount(col);
+	int avail = m->h - 2 * GAP - (MAX(1, n) - 1) * GAP, others = 0;
+
+	for (x = col->c; x; x = x->next)
+		if (x != c)
+			others += x->fixedh ? x->fixedh :
+			          (x->minh ? border_outset(x->minh, BORDER) : 1);
+	if (!c->fixedh)
+		autosonly(col);
+	c->fixedh = MAX(MINWIN, MIN(h, avail - others));
+}
+
+static int
+focusfloat(int dx, int dy)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Client *f, *best = NULL;
+	long along, across, score, best_score = 0;
+	int curx, cury;
+
+	if (!m || !(ws = &m->ws[m->curws])->layer || !ws->ffocus)
+		return 0;
+	curx = ws->ffocus->fx + ws->ffocus->fw / 2;
+	cury = ws->ffocus->fy + ws->ffocus->fh / 2;
+	for (f = ws->floats; f; f = f->next) {
+		int midx = f->fx + f->fw / 2, midy = f->fy + f->fh / 2;
+		if (f == ws->ffocus)
+			continue;
+		along = dx ? (long)(midx - curx) * dx : (long)(midy - cury) * dy;
+		if (along <= 0)
+			continue;
+		across = labs(dx ? (long)midy - cury : (long)midx - curx);
+		score = along + 2 * across;
+		if (!best || score < best_score) {
+			best = f;
+			best_score = score;
+		}
+	}
+	if (!best)
+		return 0;
+	ws->ffocus = best;
+	applyfocus(m);
+	return 1;
+}
+
+/* move the focused tiled column; a floating window is a window, not a column */
+static int
+transfer_col(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
+{
+	Column col, *dstcol;
+	Client *c;
+	int selwin;
+
+	if (!srcws->n || (srcws->layer && srcws->ffocus))
+		return 0;
+	col = srcws->col[srcws->sel];
+	selwin = srcws->selwin;
+	wsdelcol(srcws, srcws->sel);
+	dstcol = wsinscol(dstws, dstws->n);
+	*dstcol = col;
+	for (c = dstcol->c; c; c = c->next) {
+		c->mon = dstmon;
+		if (c->fsexpelled) {
+			c->fsexpelled = 0;
+			c->fsanchorwin = None;
+		}
+	}
+	dstws->sel = dstws->n - 1;
+	dstws->selwin = CLAMP(selwin, 0, MAX(0, colcount(&dstws->col[dstws->sel]) - 1));
+	dstws->layer = 0;
+	return 1;
+}
+
+/* move the focused window (a floating window counts as a window) */
+static int
+transfer_win(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
+{
+	Column *col;
+	Client *c;
+
+	if (srcws->ffocus && (srcws->layer || !srcws->n)) {
+		c = srcws->ffocus;
+		floatdetach(srcws, c);
+		if (c->mon && c->mon != dstmon) {
+			c->fx += dstmon->x - c->mon->x;
+			c->fy += dstmon->y - c->mon->y;
+		}
+		c->mon = dstmon;
+		floatattach(dstws, c);
+		return 1;
+	}
+	if (!srcws->n)
+		return 0;
+	col = &srcws->col[srcws->sel];
+	if (!(c = colat(col, srcws->selwin)))
+		return 0;
+	if (c->fullscreen)
+		return transfer_col(srcws, dstmon, dstws);
+	wsunlink(srcws, srcws->sel, c);
+	coladd(dstws, c, dstws->n);
+	return 1;
+}
+
+static void
+move_to_mon(int dx, int dy, int window)
+{
+	Monitor *m = selmon, *target;
+	Workspace *srcws, *dstws;
+	int moved;
+
+	if (!m || !(target = mondir(m, dx, dy)) || target == m)
+		return;
+	srcws = &m->ws[m->curws];
+	dstws = &target->ws[target->curws];
+	moved = window ? transfer_win(srcws, target, dstws)
+	               : transfer_col(srcws, target, dstws);
+	if (!moved)
+		return;
+	wstail(target);
+	relayout(m);
+	relayout(target);
+}
+
+static void
+move_to_ws(int target, int window)
+{
+	Monitor *m = selmon;
+	Workspace *srcws, *dstws;
+	int old, moved;
+
+	if (!m || target < 0 || target >= MAXWS)
+		return;
+	target = MIN(target, m->nws - 1);
+	old = m->curws;
+	if (target == old)
+		return;
+	srcws = &m->ws[old];
+	dstws = &m->ws[target];
+	moved = window ? transfer_win(srcws, m, dstws)
+	               : transfer_col(srcws, m, dstws);
+	if (!moved)
+		return;
+	switch_workspace(m, target, window ? 0 : (target < old && !dstws->layer));
+}
+
+static void
+closewin(Window w)
+{
+	if (hasatom(w, wmatoms[WM_PROTOCOLS], wmatoms[WM_DELETE_WINDOW]))
+		sendproto(w, wmatoms[WM_DELETE_WINDOW]);
+	else
+		XKillClient(dpy, w);
+}
+
+static void
+spawn(const Arg *a)
+{
+	if (a->v && a->v[0])
+		spawn_program(a->v);
+}
+
+static void
+killclient(const Arg *a)
+{
+	if (sel)
+		closewin(sel->win);
+}
+
+static void
+quit(const Arg *a)
+{
+	running = 0;
+}
+
+static void
+switchws(const Arg *a)
+{
+	switch_workspace(selmon, a->i, 0);
+}
+
+static void
+movecoltows(const Arg *a)
+{
+	move_to_ws(a->i, 0);
+}
+
+static void
+stepcoltows(const Arg *a)
+{
+	if (selmon)
+		move_to_ws(selmon->curws + a->i, 0);
+}
+
+static void
+movewintows(const Arg *a)
+{
+	move_to_ws(a->i, 1);
+}
+
+static void
+stepwintows(const Arg *a)
+{
+	if (selmon)
+		move_to_ws(selmon->curws + a->i, 1);
+}
+
+static void
+focusmon(const Arg *a)
+{
+	Monitor *t = selmon ? mondir(selmon, a->d.x, a->d.y) : NULL;
+
+	if (t)
+		relayout(t);
+}
+
+static void
+sendcolmon(const Arg *a)
+{
+	move_to_mon(a->d.x, a->d.y, 0);
+}
+
+static void
+sendwinmon(const Arg *a)
+{
+	move_to_mon(a->d.x, a->d.y, 1);
+}
+
+static void
+togglefloat(const Arg *a)
+{
+	if (sel)
+		togglefloating(sel);
+}
+
+static void
+togglefs(const Arg *a)
+{
+	if (sel)
+		setfullscreen(sel, !sel->fullscreen);
+}
+
+static void
+focuscol(const Arg *a)
+{
+	Monitor *m = selmon, *t;
+	Workspace *ws;
+	int dir = a->i;
+
+	if (!m)
+		return;
+	ws = &m->ws[m->curws];
+	if (ws->layer && ws->ffocus) {
+		if (focusfloat(dir, 0))
+			return;
+	} else if (ws->n && ws->sel + dir >= 0 && ws->sel + dir < ws->n) {
+		ws->layer = 0;
+		ws->sel += dir;
+		ws->selwin = 0;
+		relayout(m);
+		return;
+	}
+	if (CROSS_EDGE && (t = mondir(m, dir, 0)))
+		relayout(t);
+}
+
+static void
+focuswin(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	int dir = a->i, n;
+
+	if (!m)
+		return;
+	ws = &m->ws[m->curws];
+	if (ws->layer && ws->ffocus) {
+		focusfloat(0, dir);
+		return;
+	}
+	n = ws->n ? colcount(&ws->col[ws->sel]) : 0;
+	if (ws->n && ws->selwin + dir >= 0 && ws->selwin + dir < n) {
+		if (sel && sel->fullscreen)
+			return;
+		ws->selwin += dir;
+		ws->layer = 0;
+		arrange(m);
+		applyfocus(m);
+		return;
+	}
+	if (CROSS_EDGE && m->curws + dir >= 0 && m->curws + dir < m->nws)
+		switch_workspace(m, m->curws + dir, dir < 0);
+}
+
+static void
+movecol(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Column tmp;
+	int dir = a->i;
+
+	if (!m)
+		return;
+	if (sel && sel->floating) {
+		sel->fx += dir * MOVE_STEP;
+		arrange(m);
+		return;
+	}
+	ws = &m->ws[m->curws];
+	if (!ws->n)
+		return;
+	if (ws->sel + dir < 0 || ws->sel + dir >= ws->n) {
+		if (CROSS_EDGE)
+			move_to_mon(dir, 0, 0);
+		return;
+	}
+	tmp = ws->col[ws->sel];
+	ws->col[ws->sel] = ws->col[ws->sel + dir];
+	ws->col[ws->sel + dir] = tmp;
+	ws->sel += dir;
+	ws->focusx = -1;
+	relayout(m);
+}
+
+static void
+movewin(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Column *col;
+	Client *c;
+	int dir = a->i, target;
+
+	if (!m)
+		return;
+	if (sel && sel->floating) {
+		sel->fy += dir * MOVE_STEP;
+		arrange(sel->mon);
+		return;
+	}
+	ws = &m->ws[m->curws];
+	if (!ws->n || !(c = colat((col = &ws->col[ws->sel]), ws->selwin)))
+		return;
+	if (ws->selwin + dir >= 0 && ws->selwin + dir < colcount(col)) {
+		if (c->fullscreen)
+			return;
+		colunlink(col, c);
+		collink(col, c, ws->selwin + dir);
+		ws->selwin += dir;
+		arrange(m);
+		applyfocus(m);
+		return;
+	}
+	if (!CROSS_EDGE || (target = m->curws + dir) < 0 || target >= m->nws)
+		return;
+	move_to_ws(target, 1);
+}
+
+static void
+focusws(const Arg *a)
+{
+	Monitor *m = selmon;
+
+	if (m && m->curws + a->i >= 0 && m->curws + a->i < m->nws)
+		switch_workspace(m, m->curws + a->i, a->i < 0);
+}
+
+static void
+consume_or_expel_window(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Column *col;
+	Client *c, *x;
+	int dir = a->i, ci, dst;
+
+	if (!m)
+		return;
+	ws = &m->ws[m->curws];
+	if ((ws->layer && ws->ffocus) || !ws->n)
+		return;
+	ws->layer = 0;
+	ci = ws->sel;
+	col = &ws->col[ci];
+	if (!(c = colat(col, ws->selwin)) || c->fullscreen)
+		return;
+	if (colcount(col) > 1) {
+		colrem(col, c);
+		coladd(ws, c, dir < 0 ? ci : ci + 1);
+	} else if ((dir < 0 && ci > 0) || (dir > 0 && ci < ws->n - 1)) {
+		dst = ci + dir;
+		for (x = ws->col[dst].c; x; x = x->next)
+			if (x->fullscreen)
+				return;
+		colrem(col, c);
+		c->fixedh = 0;
+		c->heightweight = 1.0;
+		collink(&ws->col[dst], c, colcount(&ws->col[dst]));
+		if (!col->c) {
+			wsdelcol(ws, ci);
+			if (dst > ci)
+				dst--;
+		}
+		ws->sel = dst;
+		ws->selwin = colcount(&ws->col[dst]) - 1;
+	} else {
+		return;
+	}
+	relayout(m);
+}
+
+static void
+resize(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Column *col;
+	Client *c;
+	int dw = a->d.x, dh = a->d.y;
+
+	if (!m || !(c = sel))
+		return;
+	if (c->floating) {
+		c->fw += dw * (int)(m->w * RESIZE_PROP);
+		c->fh += dh * (int)(m->h * RESIZE_PROP);
+		fitfloathints(c);
+		arrange(m);
+		return;
+	}
+	ws = &m->ws[m->curws];
+	if (!ws->n)
+		return;
+	col = &ws->col[ws->sel];
+	if (dw) {
+			/* snap shares to the RESIZE_PROP grid so 50% remains reachable */
+			double view = (double)(m->w - 2 * GAP);
+		col->prop = CLAMP(
+			((double)(int)((col->prop + dw * RESIZE_PROP) / RESIZE_PROP +
+			               0.5)) * RESIZE_PROP,
+			(double)MINCOLW / view, 1.0);
+		col->maximized = 0;
+	}
+	if (dh) {
+		int avail = m->h - 2 * GAP;
+		int cur = c->fixedh ? c->fixedh : border_outset(c->ch, BORDER);
+		setwinheight(m, col, c,
+		             (int)(avail * ((double)cur / avail + dh * RESIZE_PROP) + 0.5));
+	}
+	relayout(m);
+}
+
+static void
+togglelayer(const Arg *a)
+{
+	Workspace *ws;
+
+	if (!selmon || !(ws = &selmon->ws[selmon->curws])->ffocus)
+		return;
+	ws->layer = !ws->layer;
+	applyfocus(selmon);
+}
+
+static void
+togglemax(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Column *col;
+
+	if (!m || !(ws = &m->ws[m->curws])->n || (ws->layer && ws->ffocus))
+		return;
+	col = &ws->col[ws->sel];
+	setcolmax(col, !col->maximized);
+	relayout(m);
+}
+
+static void
+centercol(const Arg *a)
+{
+	Monitor *m = selmon;
+	Workspace *ws;
+	Client *c;
+
+	if (!m)
+		return;
+	ws = &m->ws[m->curws];
+	if (ws->layer && (c = ws->ffocus)) {
+		c->fx = m->x + (m->w - c->fw) / 2;
+		c->fy = m->y + (m->h - c->fh) / 2;
+		arrange(m);
+		return;
+	}
+	if (!ws->n)
+		return;
+	ws->scroll = colx(ws, ws->sel, m) +
+	             colwidth(ws, ws->sel, m) / 2 - (m->w - 2 * GAP) / 2;
+	relayout(m);
+}
+
+/* ---- mouse drag, input & X event handlers ----------------------------- */
+
+static int
+edgeat(int pos, int start, int len)
+{
+	return (pos - start < len / 3) ? -1 : (pos - start > len - len / 3) ? 1 : 0;
+}
+
+static void
+dragstart(Client *c, XButtonEvent *e)
+{
+	XWindowAttributes frameattr;
+	Monitor *m = c->mon;
+	Workspace *ws;
+	Column *col;
+	Client *prev;
+
+	if (!m)
+		return;
+	if (e->button == MOUSE_FLOAT) {
+		focusclient(c);
+		togglefloating(c);
+		return;
+	}
+	if (mouse.active)
+		return;
+	mouse.moving = (e->button == MOUSE_MOVE);
+	if (mouse.moving && !c->floating)
+		return;
+	if (c != sel) {
+		if (!mouse.moving)
+			return;
+		focusclient(c);
+	}
+	if (!XGetWindowAttributes(dpy, c->frame, &frameattr))
+		return;
+	mouse.client = c;
+	mouse.startx = e->x_root;
+	mouse.starty = e->y_root;
+	mouse.edgedx = edgeat(e->x_root, frameattr.x, frameattr.width);
+	mouse.edgedy = edgeat(e->y_root, frameattr.y, frameattr.height);
+	if (!mouse.moving && !mouse.edgedx && !mouse.edgedy)
+		mouse.edgedx = mouse.edgedy = 1;
+
+	if (c->floating) {
+		mouse.floatx = c->fx;
+		mouse.floaty = c->fy;
+		mouse.floatw = c->fw;
+		mouse.floath = c->fh;
+	} else {
+		ws = &m->ws[m->curws];
+		if (c->fullscreen || !ws->n)
+			return;
+		col = &ws->col[ws->sel];
+		mouse.colw = colwidth(ws, ws->sel, m);
+		if (!c->fixedh) {
+			autosonly(col);
+			c->fixedh = border_outset(c->ch, BORDER);
+		}
+		mouse.winh = c->fixedh;
+			if (mouse.edgedy < 0) {
+				for (prev = col->c; prev && prev->next != c; prev = prev->next)
+					;
+				if (!prev)
+					mouse.edgedy = 0;
+			}
+	}
+	mouse.active = 1;
+}
+
+static void
+dragupdate(int rx, int ry)
+{
+	Monitor *m;
+	int dx, dy;
+
+	if (!mouse.active)
+		return;
+	m = mouse.client->mon;
+	dx = rx - mouse.startx;
+	dy = ry - mouse.starty;
+
+	if (mouse.moving) {
+		if (!mouse.client->floating) {
+			mouse.active = 0;
+			return;
+		}
+		mouse.client->fx = mouse.floatx + dx;
+		mouse.client->fy = mouse.floaty + dy;
+	} else if (mouse.client->floating) {
+		mouse.client->fw = mouse.floatw + mouse.edgedx * dx;
+		mouse.client->fh = mouse.floath + mouse.edgedy * dy;
+		fitfloathints(mouse.client);
+		if (mouse.edgedx < 0) mouse.client->fx = mouse.floatx + mouse.floatw - mouse.client->fw;
+		if (mouse.edgedy < 0) mouse.client->fy = mouse.floaty + mouse.floath - mouse.client->fh;
+	} else {
+			Workspace *ws;
+			Column *col;
+			int wsidx, colidx = 0, isfloat = 0;
+
+			wsidx = wsfind(m, mouse.client, &colidx, NULL, &isfloat);
+			if (wsidx < 0 || wsidx != m->curws || isfloat ||
+			    colidx >= m->ws[wsidx].n) {
+				mouse.active = 0;
+				return;
+			}
+			ws = &m->ws[wsidx];
+			col = &ws->col[colidx];
+			if (mouse.edgedx) {
+				int oldw = colwidth(ws, colidx, m), neww;
+				setcolwidth(col, m, mouse.colw + mouse.edgedx * dx);
+				neww = colwidth(ws, colidx, m);
+				if (mouse.edgedx < 0)
+					ws->scroll += neww - oldw;
+			col->maximized = 0;
+		}
+		if (mouse.edgedy)
+			setwinheight(m, col, mouse.client, mouse.winh + mouse.edgedy * dy);
+	}
+	m->ws[m->curws].focusx = -1;
+	if (!mouse.moving)
+		ensurevisible(m);
+	arrange(m);
+}
+
+static void
+mouseevent(XEvent *e)
+{
+	Client *c;
+
+	switch (e->type) {
+	case ButtonPress:
+		c = wintoclient(e->xbutton.window);
+		if (!c)
+			c = wintoclient(e->xbutton.subwindow);
+		if (!c)
+			break;
+		lastinput = e->xbutton.time;
+		if (CLEANMASK(e->xbutton.state) & MODKEY)
+			dragstart(c, &e->xbutton);
+		else
+			focusclient(c);
+		if (e->xbutton.window != root) {
+			XAllowEvents(dpy, ReplayPointer, CurrentTime);
+			XSync(dpy, False);
+		}
+		break;
+	case MotionNotify:
+		if (mouse.active)
+			dragupdate(e->xmotion.x_root, e->xmotion.y_root);
+		break;
+	case ButtonRelease:
+		if (mouse.active && (e->xbutton.button == MOUSE_RESIZE ||
+		              e->xbutton.button == MOUSE_MOVE)) {
+			mouse.active = 0;
+			mouse.client = NULL;
+		}
+		if (e->xbutton.window != root) {
+			XAllowEvents(dpy, ReplayPointer, CurrentTime);
+			XSync(dpy, False);
+		}
+		break;
+	}
+}
+
+static void
+grabbinds(void)
+{
+	unsigned int mods[] = { 0, LockMask, numlockmask, numlockmask | LockMask };
+	size_t i, j;
+	KeyCode code;
+
+	XUngrabKey(dpy, AnyKey, AnyModifier, root);
+	for (i = 0; i < LEN(keys); i++)
+		if ((code = XKeysymToKeycode(dpy, keys[i].ks)))
+			for (j = 0; j < LEN(mods); j++)
+				XGrabKey(dpy, code, keys[i].mod | mods[j], root, True,
+				         GrabModeAsync, GrabModeAsync);
+	for (j = 0; j < LEN(mods); j++) {
+		if (MOUSE_FLOAT)
+			XGrabButton(dpy, MOUSE_FLOAT, MODKEY | mods[j], root, True,
+			            ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None);
+		if (MOUSE_MOVE)
+			XGrabButton(dpy, MOUSE_MOVE, MODKEY | mods[j], root, True,
+			            PointerMotionMask | ButtonReleaseMask,
+			            GrabModeAsync, GrabModeAsync, None, move_cursor);
+		if (MOUSE_RESIZE)
+			XGrabButton(dpy, MOUSE_RESIZE, MODKEY | mods[j], root, True,
+			            PointerMotionMask | ButtonReleaseMask,
+			            GrabModeAsync, GrabModeAsync, None, resize_cursor);
+	}
+}
+
+static void
+configurerequest(XEvent *e)
+{
+	XConfigureRequestEvent *ev = &e->xconfigurerequest;
+	Client *c = wintoclient(ev->window);
+
+	if (c && c->fullscreen) {
+		sendconfigure(c);
+		return;
+	}
+	if (c && !c->floating) {
+		arrange(c->mon);
+		sendconfigure(c);
+		return;
+	}
+	if (!c) {
+		XWindowChanges changes = {
+			.x = ev->x, .y = ev->y, .width = ev->width, .height = ev->height,
+			.border_width = ev->border_width,
+			.sibling = ev->above,
+			.stack_mode = ev->detail
+		};
+		XConfigureWindow(dpy, ev->window, (unsigned)ev->value_mask, &changes);
+		return;
+	}
+	if (ev->value_mask & CWWidth)  c->fw = border_outset(ev->width, BORDER);
+	if (ev->value_mask & CWHeight) c->fh = border_outset(ev->height, BORDER);
+	if (ev->value_mask & CWX)      c->fx = c->gx + ev->x;
+	if (ev->value_mask & CWY)      c->fy = c->gy + ev->y;
+	fitfloathints(c);
+	arrange(c->mon);
+	sendconfigure(c);
+}
+
+static void
+configurenotify(XEvent *e)
+{
+	Monitor *keep;
+	int i;
+
+	if (e->xconfigure.window != root || e->xconfigure.width <= 0 ||
+	    e->xconfigure.height <= 0)
+		return;
+	if (!recheckmons())
+		return;
+	keep = selmon;
+	for (i = 0; i < nmons; i++)
+		relayout(&mons[i]);
+	if (keep)
+		applyfocus(keep);
+}
+
+static void
+propertynotify(XEvent *e)
+{
+	Window w = e->xproperty.window;
+	Atom atom = e->xproperty.atom;
+	Client *c;
+
+	if (atom == netatoms[NET_WM_STRUT] || atom == netatoms[NET_WM_STRUT_PARTIAL]) {
+		updatestruts(w, 0);
+		return;
+	}
+	if (!(c = wintoclient(w)))
+		return;
+	if (atom == XA_WM_HINTS) {
+		readinputhint(c);
+	} else if (atom == XA_WM_NORMAL_HINTS) {
+		readhints(c);
+		if (c->floating)
+			fitfloathints(c);
+		arrange(c->mon);
+	}
+}
+
+static void
+maprequest(XEvent *e)
+{
+	XWindowAttributes attrs;
+	Window w = e->xmaprequest.window;
+	int type;
+
+	if (wintoclient(w) || !XGetWindowAttributes(dpy, w, &attrs) ||
+	    attrs.override_redirect)
+		return;
+	updatestruts(w, 0);
+	if ((type = docktype(w))) {
+		mapdock(w, type);
+		return;
+	}
+	manage(w, &attrs);
+}
+
+static void
+unmapnotify(XEvent *e)
+{
+	Window w = e->xunmap.window;
+	Client *c = wintoclient(w);
+
+	if (c && (!c->hidden || e->xunmap.send_event))
+		unmanage(c, 0);
+	else if (!c)
+		updatestruts(w, 1);
+}
+
+static void
+destroynotify(XEvent *e)
+{
+	Window w = e->xdestroywindow.window;
+	Client *c;
+
+	updatestruts(w, 1);
+	if ((c = wintoclient(w)))
+		unmanage(c, 1);
+}
+
+static void
+clientmessage(XEvent *e)
+{
+	XClientMessageEvent *ev = &e->xclient;
+	Client *c = wintoclient(ev->window);
+
+	if (ev->message_type == netatoms[NET_CURRENT_DESKTOP]) {
+		switch_workspace(selmon, (int)ev->data.l[0], 0);
+		return;
+	}
+	if (!c)
+		return;
+	if (ev->message_type == netatoms[NET_CLOSE_WINDOW]) {
+		closewin(c->win);
+	} else if (ev->message_type == netatoms[NET_WM_STATE] &&
+	           (Atom)ev->data.l[1] == netatoms[NET_WM_STATE_FULLSCREEN]) {
+		setfullscreen(c, ev->data.l[0] == 1 ? 1 :
+		              ev->data.l[0] == 0 ? 0 : !c->fullscreen);
+	} else if (ev->message_type == netatoms[NET_ACTIVE_WINDOW] &&
+	           (ev->data.l[0] == 2 ||
+	            (ev->data.l[1] && (Time)ev->data.l[1] >= lastinput))) {
+		focusclient(c);
+	} else if (ev->message_type == netatoms[NET_ACTIVE_WINDOW]) {
+		seturgent(c, 1);
+	}
+}
+
+static void
+updatenumlockmask(void)
+{
+	XModifierKeymap *modmap;
+	KeyCode nl;
+	int k, j;
+
+	numlockmask = 0;
+	if (!(modmap = XGetModifierMapping(dpy)))
+		return;
+	nl = XKeysymToKeycode(dpy, XK_Num_Lock);
+	if (nl)
+		for (k = 0; k < 8; k++)
+			for (j = 0; j < modmap->max_keypermod; j++)
+				if (modmap->modifiermap[modmap->max_keypermod * k + j] == nl)
+					numlockmask = (unsigned)(1 << k);
+	XFreeModifiermap(modmap);
+}
+
+static void
+mappingnotify(XEvent *e)
+{
+	XRefreshKeyboardMapping(&e->xmapping);
+	updatenumlockmask();
+	grabbinds();
+}
+
+static void
+keyrelease(XEvent *e)
+{
+	XEvent next;
+	unsigned int keycode = e->xkey.keycode;
+
+	if (keycode >= LEN(keydown))
+		return;
+	if (!autorep || !XEventsQueued(dpy, QueuedAfterReading)) {
+		keydown[keycode] = False;
+		return;
+	}
+	XPeekEvent(dpy, &next);
+	if (next.type == KeyPress && next.xkey.time == e->xkey.time &&
+	    next.xkey.keycode == keycode)
+		return;
+	keydown[keycode] = False;
+}
+
+static void
+keypress(XEvent *e)
+{
+	unsigned int keycode = e->xkey.keycode, mask = CLEANMASK(e->xkey.state);
+	KeySym keysym = XkbKeycodeToKeysym(dpy, (KeyCode)keycode, 0, 0);
+	int repeated = keycode < LEN(keydown) ? keydown[keycode] : 0;
+	size_t i;
+
+	lastinput = e->xkey.time;
+	if (keycode < LEN(keydown))
+		keydown[keycode] = True;
+	for (i = 0; i < LEN(keys); i++) {
+		if (keys[i].ks != keysym || CLEANMASK(keys[i].mod) != mask)
+			continue;
+		if (repeated && keys[i].norepeat)
+			continue;
+		keys[i].func(&(keys[i].arg));
+		dumpstate();
+		return;
+	}
+}
+
+static void (*handler[LASTEvent])(XEvent *) = {
+	[MapRequest]       = maprequest,
+	[ConfigureRequest] = configurerequest,
+	[ConfigureNotify]  = configurenotify,
+	[UnmapNotify]      = unmapnotify,
+	[DestroyNotify]    = destroynotify,
+	[ClientMessage]    = clientmessage,
+	[KeyPress]         = keypress,
+	[KeyRelease]       = keyrelease,
+	[MappingNotify]    = mappingnotify,
+	[PropertyNotify]   = propertynotify,
+	[ButtonPress]      = mouseevent,
+	[MotionNotify]     = mouseevent,
+	[ButtonRelease]    = mouseevent,
+};
+
+static unsigned long
+alloccolor(const char *name)
+{
+	XColor c, exact;
+
+	if (!XAllocNamedColor(dpy, cmap, name, &c, &exact))
+		die("cannot allocate colour %s", name);
+	return c.pixel;
+}
+
+static void
+initatoms(void)
+{
+	static const char *const netnames[NETCOUNT] = {
+		[NET_SUPPORTED]              = "_NET_SUPPORTED",
+		[NET_CLIENT_LIST]            = "_NET_CLIENT_LIST",
+		[NET_ACTIVE_WINDOW]          = "_NET_ACTIVE_WINDOW",
+		[NET_WM_STATE]               = "_NET_WM_STATE",
+		[NET_WM_STATE_FULLSCREEN]    = "_NET_WM_STATE_FULLSCREEN",
+		[NET_WM_WINDOW_TYPE]         = "_NET_WM_WINDOW_TYPE",
+		[NET_WM_WINDOW_TYPE_DOCK]    = "_NET_WM_WINDOW_TYPE_DOCK",
+		[NET_WM_WINDOW_TYPE_DESKTOP] = "_NET_WM_WINDOW_TYPE_DESKTOP",
+		[NET_WM_WINDOW_TYPE_DIALOG]  = "_NET_WM_WINDOW_TYPE_DIALOG",
+		[NET_WM_WINDOW_TYPE_UTILITY] = "_NET_WM_WINDOW_TYPE_UTILITY",
+		[NET_SUPPORTING_WM_CHECK]    = "_NET_SUPPORTING_WM_CHECK",
+		[NET_WM_NAME]                = "_NET_WM_NAME",
+		[NET_UTF8]                   = "UTF8_STRING",
+		[NET_WORKAREA]               = "_NET_WORKAREA",
+		[NET_FRAME_EXTENTS]          = "_NET_FRAME_EXTENTS",
+		[NET_WM_STRUT]               = "_NET_WM_STRUT",
+		[NET_WM_STRUT_PARTIAL]       = "_NET_WM_STRUT_PARTIAL",
+		[NET_NUMBER_OF_DESKTOPS]     = "_NET_NUMBER_OF_DESKTOPS",
+		[NET_CURRENT_DESKTOP]        = "_NET_CURRENT_DESKTOP",
+		[NET_DESKTOP_NAMES]          = "_NET_DESKTOP_NAMES",
+		[NET_CLOSE_WINDOW]           = "_NET_CLOSE_WINDOW",
+	};
+	static const char *const wmnames[WMCOUNT] = {
+		[WM_PROTOCOLS]     = "WM_PROTOCOLS",
+		[WM_DELETE_WINDOW] = "WM_DELETE_WINDOW",
+		[WM_TAKE_FOCUS]    = "WM_TAKE_FOCUS",
+		[WM_STATE]         = "WM_STATE",
+	};
+	size_t i;
+
+	for (i = 0; i < NETCOUNT; i++)
+		if (netnames[i])
+			netatoms[i] = XInternAtom(dpy, netnames[i], False);
+	for (i = 0; i < WMCOUNT; i++)
+		if (wmnames[i])
+			wmatoms[i] = XInternAtom(dpy, wmnames[i], False);
+}
+
+static long
+getstate(Window w)
+{
+	unsigned char *prop = NULL;
+	unsigned long count = 0;
+	long state = -1;
+
+	if (getprop(w, wmatoms[WM_STATE], wmatoms[WM_STATE], 2L, &prop, &count) == 32 &&
+	    count > 0)
+		state = *(long *)prop;
+	if (prop)
+		XFree(prop);
+	return state;
+}
+
+static void
+scan(void)
+{
+	unsigned int i, count;
+	Window dummyroot, parent, trans, *children = NULL;
+	XWindowAttributes attrs;
+	int type;
+
+	if (!XQueryTree(dpy, root, &dummyroot, &parent, &children, &count))
+		return;
+	for (i = 0; i < count; i++) {
+		if (!XGetWindowAttributes(dpy, children[i], &attrs) ||
+		    attrs.override_redirect ||
+		    (attrs.map_state != IsViewable && getstate(children[i]) != IconicState))
+			continue;
+		updatestruts(children[i], 0);
+		if ((type = docktype(children[i]))) {
+			mapdock(children[i], type);
+			continue;
+		}
+		if (XGetTransientForHint(dpy, children[i], &trans))
+			continue;
+		manage(children[i], &attrs);
+	}
+	for (i = 0; i < count; i++) {
+		if (!XGetWindowAttributes(dpy, children[i], &attrs) ||
+		    attrs.override_redirect || docktype(children[i]))
+			continue;
+		if (XGetTransientForHint(dpy, children[i], &trans) &&
+		    (attrs.map_state == IsViewable ||
+		     getstate(children[i]) == IconicState))
+			manage(children[i], &attrs);
+	}
+	if (children)
+		XFree(children);
+}
+
+static void
+sighandler(int sig)
+{
+	(void)sig;
+	running = 0;
+}
+
+static void
+setup(void)
+{
+	XSetWindowAttributes rootattr;
+	struct sigaction sigact, termact;
+
+	sigemptyset(&sigact.sa_mask);
+	sigact.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+	sigact.sa_handler = handle_sigchld;
+	sigaction(SIGCHLD, &sigact, NULL);
+	sigemptyset(&termact.sa_mask);
+	termact.sa_flags = 0;
+	termact.sa_handler = sighandler;
+	sigaction(SIGINT, &termact, NULL);
+	sigaction(SIGTERM, &termact, NULL);
+	sigaction(SIGHUP, &termact, NULL);
+	XSetErrorHandler(handle_startup_x_error);
+	screen = DefaultScreen(dpy);
+	root = RootWindow(dpy, screen);
+	cmap = DefaultColormap(dpy, screen);
+	colfocus = alloccolor(colors[ColFocus]);
+	colnormal = alloccolor(colors[ColNormal]);
+	colurgent = alloccolor(colors[ColUrgent]);
+	XkbSetDetectableAutoRepeat(dpy, True, &autorep);
+
+	updatenumlockmask();
+	initatoms();
+	resize_cursor = XCreateFontCursor(dpy, XC_sizing);
+	move_cursor = XCreateFontCursor(dpy, XC_fleur);
+	rootattr.cursor = XCreateFontCursor(dpy, XC_left_ptr);
+	rootattr.event_mask = ROOTMASK;
+	XChangeWindowAttributes(dpy, root, CWEventMask | CWCursor, &rootattr);
+	grabbinds();
+	XSync(dpy, False);
+	XSetErrorHandler(handle_x_error);
+
+	setupmons();
+	publishdesktops();
+	publishclients();
+	publishworkarea();
+
+	checkwin = XCreateSimpleWindow(dpy, root, 0, 0, 1, 1, 0, 0, 0);
+	XChangeProperty(dpy, root, netatoms[NET_SUPPORTING_WM_CHECK], XA_WINDOW, 32,
+	                PropModeReplace, (unsigned char *)&checkwin, 1);
+	XChangeProperty(dpy, checkwin, netatoms[NET_SUPPORTING_WM_CHECK],
+	                XA_WINDOW, 32, PropModeReplace,
+	                (unsigned char *)&checkwin, 1);
+	XChangeProperty(dpy, checkwin, netatoms[NET_WM_NAME], netatoms[NET_UTF8], 8,
+	                PropModeReplace, (const unsigned char *)"vswm", 4);
+	{
+			Atom sup[] = {
+				netatoms[NET_SUPPORTED], netatoms[NET_CLIENT_LIST],
+				netatoms[NET_ACTIVE_WINDOW], netatoms[NET_WM_STATE],
+				netatoms[NET_WM_STATE_FULLSCREEN], netatoms[NET_WM_WINDOW_TYPE],
+				netatoms[NET_WM_WINDOW_TYPE_DOCK],
+				netatoms[NET_WM_WINDOW_TYPE_DESKTOP],
+				netatoms[NET_WM_WINDOW_TYPE_DIALOG],
+				netatoms[NET_WM_WINDOW_TYPE_UTILITY],
+				netatoms[NET_SUPPORTING_WM_CHECK], netatoms[NET_WORKAREA],
+				netatoms[NET_FRAME_EXTENTS], netatoms[NET_WM_STRUT],
+				netatoms[NET_WM_STRUT_PARTIAL],
+				netatoms[NET_WM_NAME], netatoms[NET_NUMBER_OF_DESKTOPS],
+				netatoms[NET_CURRENT_DESKTOP], netatoms[NET_DESKTOP_NAMES],
+				netatoms[NET_CLOSE_WINDOW]
+			};
+		XChangeProperty(dpy, root, netatoms[NET_SUPPORTED], XA_ATOM, 32,
+		                PropModeReplace, (unsigned char *)sup, (int)LEN(sup));
+	}
+	scan();
+	dumpstate();
+}
+
+static void
+cleanup(void)
+{
+	int i, j;
+
+	shutting_down = 1;
+	while (clients)
+		unmanage(clients, 0);
+	for (i = 0; i < nmons; i++)
+		for (j = 0; j < mons[i].nws; j++)
+			free(mons[i].ws[j].col);
+	XUngrabKey(dpy, AnyKey, AnyModifier, root);
+	XFreeCursor(dpy, resize_cursor);
+	XFreeCursor(dpy, move_cursor);
+	XDestroyWindow(dpy, checkwin);
+	XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
+	XSync(dpy, False);
+	XCloseDisplay(dpy);
+}
+
+int
+main(int argc, char *argv[])
+{
+	XEvent ev;
+
+	(void)argc;
+	argv0 = argv[0];
+	if (!(dpy = XOpenDisplay(NULL)))
+		die("cannot open display");
+	setup();
+	XSync(dpy, False);
+	while (running) {
+		while (running && XPending(dpy)) {
+			XNextEvent(dpy, &ev);
+			if (handler[ev.type])
+				handler[ev.type](&ev);
+		}
+		if (running) {
+			struct pollfd pfd = { .fd = ConnectionNumber(dpy), .events = POLLIN };
+			poll(&pfd, 1, 1000);
+		}
+	}
+	cleanup();
+	return 0;
+}

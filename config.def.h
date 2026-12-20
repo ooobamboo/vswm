@@ -100,3 +100,34 @@ static const Bind keys[] = {
 	{ MODKEY, XK_comma,  consume_or_expel_window, {.i = -1} },
 	{ MODKEY, XK_period, consume_or_expel_window, {.i = +1} },
 };
+
+/* Window rules (dwm-style table). Rules are checked in order; later matching
+ * rows override earlier fields. Unset fields (0/NULL) do nothing.
+ *
+ * Fields: { class, title, flags, workspace, monitor, width, height, pos }
+ *   class, title: POSIX ERE matched anywhere against WM_CLASS (class or
+ *       instance) and _NET_WM_NAME (fallback WM_NAME); NULL matches any.
+ *   flags: bitwise OR of RULE_FLOAT, RULE_TILED, RULE_FULLSCREEN,
+ *       RULE_NO_FULLSCREEN, RULE_MAXIMIZED, RULE_NO_MAXIMIZED, RULE_FOCUS,
+ *       RULE_NO_FOCUS
+ *   workspace: 1-based workspace on the target monitor (0 = current)
+ *   monitor: 1-based monitor index (0 = current)
+ *   width, height: 0 = default, -1 = auto/reset, (0,1] = share of work
+ *       area, >1 = pixels
+ *   pos: "anchor x y" or NULL; anchors: top-left, top-right, bottom-left,
+ *       bottom-right, top, bottom, left, right
+ *
+ * Example (all fields):
+ * static const Rule rules[] = {
+ *     // class         title                  flags                         ws mon width height pos
+ *     { "firefox",     "^Picture-in-Picture$",RULE_FLOAT,                   0,  0,  480,  270,  "bottom-left 32 32" },
+ *     { "^dropdown$",  NULL,                  RULE_FLOAT,                   0,  0,  0.8,  0.5,  "top 0 0" },
+ *     { NULL,          "^Chat$",              RULE_NO_FOCUS,                2,  2 },
+ *     { "^mpv$",       NULL,                  RULE_FULLSCREEN | RULE_FOCUS, 0,  0 },
+ *     { "^GIMP$",      NULL,                  RULE_MAXIMIZED | RULE_TILED,  0,  0,  0,    -1 },
+ *     { "^Alacritty$", NULL,                  RULE_TILED | RULE_NO_FULLSCREEN | RULE_NO_MAXIMIZED },
+ * };
+ */
+static const Rule rules[] = {
+	{ 0 }, /* placeholder: no rules */
+};

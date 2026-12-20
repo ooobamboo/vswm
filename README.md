@@ -55,6 +55,40 @@ configuration file or reload mechanism.
 Clients that request attention with `XUrgencyHint` are marked with the urgent border colour
 until focused. A denied `_NET_ACTIVE_WINDOW` request also marks its client urgent.
 
+## Window rules
+
+`config.def.h` has a dwm-style positional `rules[]` table (see the comments there for
+the column order).
+
+An opening rule row is:
+
+`{ class, title, flags, workspace, monitor, width, height, pos }`
+
+- `class` / `title`: POSIX ERE matched anywhere in `WM_CLASS` (class or instance)
+  and `_NET_WM_NAME` (fallback `WM_NAME`); `NULL` matches any.
+- `flags`: bitwise OR of `RULE_FLOAT`, `RULE_TILED`, `RULE_FULLSCREEN`,
+  `RULE_NO_FULLSCREEN`, `RULE_MAXIMIZED`, `RULE_NO_MAXIMIZED`, `RULE_FOCUS`, and
+  `RULE_NO_FOCUS`.
+- `workspace` / `monitor`: 1-based target index (`0` = current); missing/invalid
+  targets fall back. Windows opened on a non-focused target are not auto-focused unless
+  `RULE_FOCUS` is set.
+- `width` / `height`: `0` = default, `-1` = auto/reset, `(0,1]` = share of the
+  work area, `>1` = pixels.
+- `pos`: `"anchor x y"` relative to the work area (`top-left`, `top-right`,
+  `bottom-left`, `bottom-right`, `top`, `bottom`, `left`, `right`).
+
+```c
+static const Rule rules[] = {
+    /* class         title                  flags                         ws mon width height pos */
+    { "firefox",     "^Picture-in-Picture$", RULE_FLOAT,                   0,  0,  480,  270,  "bottom-left 32 32" },
+    { "^GIMP$",      NULL,                  RULE_MAXIMIZED | RULE_TILED,  0,  0 },
+    { NULL,          "^Chat$",              RULE_NO_FOCUS,                2,  0 },
+};
+```
+
+Rules are checked in order and later matching rows override earlier fields. Dynamic
+size/border rules and compositor-only niri properties are not implemented.
+
 ## Default keys
 
 `Mod` below means the configured `MODKEY` (Super/Mod4 by default).
@@ -144,8 +178,10 @@ fullscreen is the only state vswm adds or removes.
   client stacking list (`_NET_CLIENT_LIST_STACKING`) or `_NET_WM_PING`. EWMH has only one
   current desktop, so a bar on a non-focused monitor cannot mark that monitor's current
   workspace as active from EWMH desktop state alone.
-- Xinerama output names are unavailable. At most eight monitors and 16 workspaces per monitor
-  are supported. Monitor discovery is refreshed when the root window is resized.
+- Xinerama output names are unavailable, so window-rule `open_monitor` uses a 1-based
+  monitor index; workspaces are numeric, so `open_workspace` uses a 1-based index. At
+  most eight monitors and 16 workspaces per monitor are supported. Monitor discovery is
+  refreshed when the root window is resized.
 - A column taller than its monitor can extend below the screen. A client withdrawing itself
   while being hidden during a workspace switch can be remapped when revisited.
 - Configuration changes require a restart; `SIGHUP`/termination performs a graceful shutdown

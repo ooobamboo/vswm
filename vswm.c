@@ -2,6 +2,7 @@
  * config.h is the only config.
  */
 #include <poll.h>
+#include <regex.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,47 @@ typedef struct {
 	int norepeat;
 } Bind;
 
+/* window rules (see docs/window-rules-plan.md) */
+enum { RuleUnset = 0, RuleOff, RuleOn };
+enum { SizeUnset = 0, SizeAuto, SizeProportion, SizeFixed };
+enum { RelTopLeft, RelTopRight, RelBottomLeft, RelBottomRight,
+       RelTop, RelBottom, RelLeft, RelRight };
+enum {
+	RULE_FLOAT = 1 << 0,
+	RULE_TILED = 1 << 1,
+	RULE_FULLSCREEN = 1 << 2,
+	RULE_NO_FULLSCREEN = 1 << 3,
+	RULE_MAXIMIZED = 1 << 4,
+	RULE_NO_MAXIMIZED = 1 << 5,
+	RULE_FOCUS = 1 << 6,
+	RULE_NO_FOCUS = 1 << 7
+};
+
+typedef struct {
+	int kind;
+	double value;
+} RuleSize;
+
+/* opening rule row: { class, title, flags, workspace, monitor, width, height, pos } */
+typedef struct {
+	const char *class;  /* POSIX ERE; NULL matches any */
+	const char *title;
+	int flags;          /* RULE_FLOAT, RULE_TILED, RULE_FULLSCREEN, ... */
+	int workspace;      /* 0 = current; else 1-based */
+	int monitor;        /* 0 = current; else 1-based */
+	double width;       /* 0 = default; -1 = auto; <=1 = share; >1 = pixels */
+	double height;
+	const char *pos;    /* "anchor x y" or NULL */
+} Rule;
+
+typedef struct {
+	int open_floating, open_fullscreen, open_maximized, open_focused;
+	int open_workspace, open_monitor;
+	RuleSize default_col_width, default_win_height;
+	int has_float_pos, float_rel;
+	int float_x, float_y;
+} ResolvedRules;
+
 /* enums */
 enum { WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, WMCOUNT };
 enum { DockType = 1, DesktopType };
@@ -71,18 +113,21 @@ typedef struct Client {
 	Window fsanchorwin;	/* a window in the column fullscreen was expelled from */
 	int fx, fy, fw, fh;	/* logical float box (outer, may hang off monitor) */
 	int minw, minh, maxw, maxh;
+	int has_float_pos, float_rel, float_x, float_y;
 	/* placed client geometry (root-relative outer) */
 	int cx, cy, cw, ch, bw;
 	int gx, gy, gw, gh;	/* placed frame geometry (clipped to monitor) */
 	int fixedh;		/* hand-set outer height (0 = automatic) */
 	double heightweight;	/* automatic height weight */
 	double colprop;		/* column width remembered while this client was alone */
+	int colfixedw;		/* fixed column width remembered while alone */
 	long desktop;		/* last published _NET_WM_DESKTOP index */
 } Client;
 
 typedef struct Column {
 	Client *c;
 	double prop, saved;
+	int fixedw, savedfixed;
 	int maximized;
 } Column;
 
@@ -164,6 +209,7 @@ static void togglefloat(const Arg *a);
 static void togglefs(const Arg *a);
 static void togglelayer(const Arg *a);
 static void togglemax(const Arg *a);
+static unsigned long alloccolor(const char *name);
 
 /* ---- configuration ---------------------------------------------------- */
 
@@ -185,6 +231,20 @@ static unsigned int numlockmask;
 static unsigned long colfocus, colnormal, colurgent;
 static Time lastinput;
 static Atom wmatoms[WMCOUNT], netatoms[NETCOUNT];
+
+typedef struct {
+	int has_class, has_title;
+	regex_t class, title;
+} RuleRegex;
+
+typedef struct {
+	RuleRegex re;
+	int disabled;
+	int has_pos, float_rel, float_x, float_y;
+} CompiledRule;
+
+static CompiledRule *crules;
+static int ncrules;
 
 /* ---- X11 & EWMH helpers ------------------------------------------------ */
 
@@ -233,6 +293,263 @@ sendproto(Window w, Atom proto)
 		.data.l = { (long)proto, (long)CurrentTime }
 	} };
 	XSendEvent(dpy, w, False, NoEventMask, &ev);
+}
+
+/* ---- window rule compilation, matching & dynamic fields -------------- */
+
+static int
+rulecoord(double v)
+{
+	return (int)(v < 0 ? v - 0.5 : v + 0.5);
+}
+
+static int
+compileregex(regex_t *re, const char *pat, const char *kind)
+{
+	if (!pat)
+		return 1;
+	if (regcomp(re, pat, REG_EXTENDED | REG_NOSUB)) {
+		fprintf(stderr, "vswm: invalid %s regex: %s\n", kind, pat);
+		return 0;
+	}
+	return 1;
+}
+
+static int
+compilerule(RuleRegex *re, const char *cls, const char *title)
+{
+	int ok = 1;
+
+	if (cls) {
+		if (compileregex(&re->class, cls, "class"))
+			re->has_class = 1;
+		else
+			ok = 0;
+	}
+	if (title) {
+		if (compileregex(&re->title, title, "title"))
+			re->has_title = 1;
+		else
+			ok = 0;
+	}
+	return ok;
+}
+
+static int
+parsefloatpos(const char *s, int *rel, int *x, int *y)
+{
+	char name[24];
+
+	if (sscanf(s, "%23s %d %d", name, x, y) != 3)
+		return 0;
+	if (!strcmp(name, "top-left"))
+		*rel = RelTopLeft;
+	else if (!strcmp(name, "top-right"))
+		*rel = RelTopRight;
+	else if (!strcmp(name, "bottom-left"))
+		*rel = RelBottomLeft;
+	else if (!strcmp(name, "bottom-right"))
+		*rel = RelBottomRight;
+	else if (!strcmp(name, "top"))
+		*rel = RelTop;
+	else if (!strcmp(name, "bottom"))
+		*rel = RelBottom;
+	else if (!strcmp(name, "left"))
+		*rel = RelLeft;
+	else if (!strcmp(name, "right"))
+		*rel = RelRight;
+	else
+		return 0;
+	return 1;
+}
+
+static RuleSize
+rulesize(double v)
+{
+	RuleSize s = { SizeUnset, 0 };
+
+	if (v < 0)
+		s.kind = SizeAuto;
+	else if (v > 0 && v <= 1.0) {
+		s.kind = SizeProportion;
+		s.value = v;
+	} else if (v > 1.0) {
+		s.kind = SizeFixed;
+		s.value = v;
+	}
+	return s;
+}
+
+static void
+initrules(void)
+{
+	int i;
+
+	ncrules = (int)LEN(rules);
+	if (ncrules > 0) {
+		if (!(crules = calloc((size_t)ncrules, sizeof *crules)))
+			die("out of memory");
+		for (i = 0; i < ncrules; i++) {
+			const Rule *r = &rules[i];
+			CompiledRule *cr = &crules[i];
+
+			if (!compilerule(&cr->re, r->class, r->title)) {
+				cr->disabled = 1;
+				continue;
+			}
+			if (r->pos) {
+				if (parsefloatpos(r->pos, &cr->float_rel, &cr->float_x,
+				                  &cr->float_y)) {
+					cr->has_pos = 1;
+				} else {
+					fprintf(stderr, "vswm: invalid float position: %s\n", r->pos);
+					cr->disabled = 1;
+				}
+			}
+		}
+	}
+}
+
+static void
+freerules(void)
+{
+	int i;
+
+	for (i = 0; i < ncrules; i++) {
+		RuleRegex *re = &crules[i].re;
+
+		if (re->has_class)
+			regfree(&re->class);
+		if (re->has_title)
+			regfree(&re->title);
+	}
+	free(crules);
+	crules = NULL;
+	ncrules = 0;
+}
+
+typedef struct {
+	char *instance, *class, *title;
+} WinId;
+
+static char *
+readwinname(Window w)
+{
+	unsigned char *data = NULL;
+	unsigned long n = 0;
+	char *s = NULL, *name = NULL;
+
+	if (getprop(w, netatoms[NET_WM_NAME], netatoms[NET_UTF8], 4096L,
+	            &data, &n) == 8 && data) {
+		if (!(s = malloc((size_t)n + 1)))
+			die("out of memory");
+		memcpy(s, data, (size_t)n);
+		s[n] = '\0';
+		XFree(data);
+	} else {
+		if (data)
+			XFree(data);
+		if (XFetchName(dpy, w, &name) && name) {
+			if (!(s = malloc(strlen(name) + 1)))
+				die("out of memory");
+			strcpy(s, name);
+			XFree(name);
+		}
+	}
+	return s;
+}
+
+static void
+readwinid(Window w, WinId *id)
+{
+	XClassHint ch = {0};
+
+	id->instance = id->class = id->title = NULL;
+	if (XGetClassHint(dpy, w, &ch)) {
+		id->instance = ch.res_name;
+		id->class = ch.res_class;
+	}
+	id->title = readwinname(w);
+}
+
+static void
+freewinid(WinId *id)
+{
+	if (id->instance)
+		XFree(id->instance);
+	if (id->class)
+		XFree(id->class);
+	free(id->title);
+}
+
+static int
+regexmatch(const regex_t *re, const char *s)
+{
+	return re && s && regexec(re, s, 0, NULL, 0) == 0;
+}
+
+static int
+classmatch(const regex_t *re, const WinId *id)
+{
+	return regexmatch(re, id->instance) || regexmatch(re, id->class);
+}
+
+static int
+rulematch(const RuleRegex *re, const WinId *id)
+{
+	if (re->has_class && !classmatch(&re->class, id))
+		return 0;
+	if (re->has_title && !regexmatch(&re->title, id->title))
+		return 0;
+	return 1;
+}
+
+static void
+resolveclientrules(Window w, ResolvedRules *rr)
+{
+	WinId id;
+	int i;
+
+	memset(rr, 0, sizeof *rr);
+	readwinid(w, &id);
+	for (i = 0; i < ncrules; i++) {
+		const Rule *r = &rules[i];
+		const CompiledRule *cr = &crules[i];
+
+		if (cr->disabled || !rulematch(&cr->re, &id))
+			continue;
+		if (r->flags & RULE_FLOAT)
+			rr->open_floating = RuleOn;
+		if (r->flags & RULE_TILED)
+			rr->open_floating = RuleOff;
+		if (r->flags & RULE_FULLSCREEN)
+			rr->open_fullscreen = RuleOn;
+		if (r->flags & RULE_NO_FULLSCREEN)
+			rr->open_fullscreen = RuleOff;
+		if (r->flags & RULE_MAXIMIZED)
+			rr->open_maximized = RuleOn;
+		if (r->flags & RULE_NO_MAXIMIZED)
+			rr->open_maximized = RuleOff;
+		if (r->flags & RULE_FOCUS)
+			rr->open_focused = RuleOn;
+		if (r->flags & RULE_NO_FOCUS)
+			rr->open_focused = RuleOff;
+		if (r->workspace)
+			rr->open_workspace = r->workspace;
+		if (r->monitor)
+			rr->open_monitor = r->monitor;
+		if (r->width)
+			rr->default_col_width = rulesize(r->width);
+		if (r->height)
+			rr->default_win_height = rulesize(r->height);
+		if (cr->has_pos) {
+			rr->has_float_pos = 1;
+			rr->float_rel = cr->float_rel;
+			rr->float_x = cr->float_x;
+			rr->float_y = cr->float_y;
+		}
+	}
+	freewinid(&id);
 }
 
 static void
@@ -532,13 +849,23 @@ colunlink(Column *col, Client *c)
 }
 
 static void
-floatattach(Workspace *ws, Client *c)
+floatattach_ex(Workspace *ws, Client *c, int focus)
 {
 	c->floating = 1;
 	c->next = ws->floats;
 	ws->floats = c;
-	ws->ffocus = c;
-	ws->layer = 1;
+	if (focus) {
+		ws->ffocus = c;
+		ws->layer = 1;
+	} else if (!ws->ffocus) {
+		ws->ffocus = c;
+	}
+}
+
+static void
+floatattach(Workspace *ws, Client *c)
+{
+	floatattach_ex(ws, c, 1);
 }
 
 static void
@@ -602,6 +929,7 @@ colinsert(Workspace *ws, Client *c, int at, double prop)
 	at = CLAMP(at, 0, ws->n);
 	col = wsinscol(ws, at);
 	col->prop = prop > 0 ? prop : c->colprop > 0 ? c->colprop : COLW_PROP;
+	col->fixedw = prop > 0 ? 0 : c->colfixedw;
 	col->c = c;
 	c->next = NULL;
 	return col;
@@ -619,8 +947,10 @@ coladd(Workspace *ws, Client *c, int at)
 static void
 colrem(Column *col, Client *c)
 {
-	if (!col->maximized && colcount(col) == 1)
+	if (!col->maximized && colcount(col) == 1) {
 		c->colprop = col->prop;
+		c->colfixedw = col->fixedw;
+	}
 	colunlink(col, c);
 }
 
@@ -767,7 +1097,10 @@ colwidth(Workspace *ws, int i, Monitor *m)
 			return m->w;
 	if (full < 1)
 		full = 1;
-	w = (int)((double)full * col->prop - GAP + 0.5);
+	if (col->fixedw > 0)
+		w = col->fixedw;
+	else
+		w = (int)((double)full * col->prop - GAP + 0.5);
 	return CLAMP(w, MINCOLW, view);
 }
 
@@ -779,6 +1112,8 @@ setcolwidth(Column *col, Monitor *m, int w)
 	if (full < 1)
 		full = 1;
 	w = CLAMP(w, MINCOLW, view);
+	col->fixedw = 0;
+	col->savedfixed = 0;
 	col->prop = ((double)w + GAP) / full;
 }
 
@@ -788,11 +1123,15 @@ setcolmax(Column *col, int on)
 	if (on) {
 		if (!col->maximized) {
 			col->saved = col->prop;
+			col->savedfixed = col->fixedw;
 			col->maximized = 1;
 		}
 		col->prop = 1.0;
+		col->fixedw = 0;
 	} else if (col->maximized) {
 		col->prop = col->saved > 0 ? col->saved : COLW_PROP;
+		col->fixedw = col->savedfixed;
+		col->savedfixed = 0;
 		col->maximized = 0;
 	}
 }
@@ -1028,6 +1367,52 @@ floatposition(int pos, int size, int area_pos, int area_size)
 }
 
 static void
+applyfloatpos(Client *c, Monitor *m)
+{
+	int x = m->x, y = m->y, fx;
+
+	switch (c->float_rel) {
+	case RelTopRight:
+		x = m->x + m->w - c->fw - c->float_x;
+		y = m->y + c->float_y;
+		break;
+	case RelBottomLeft:
+		x = m->x + c->float_x;
+		y = m->y + m->h - c->fh - c->float_y;
+		break;
+	case RelBottomRight:
+		x = m->x + m->w - c->fw - c->float_x;
+		y = m->y + m->h - c->fh - c->float_y;
+		break;
+	case RelTop:
+		fx = (m->w - c->fw) / 2;
+		x = m->x + fx + c->float_x;
+		y = m->y + c->float_y;
+		break;
+	case RelBottom:
+		fx = (m->w - c->fw) / 2;
+		x = m->x + fx + c->float_x;
+		y = m->y + m->h - c->fh - c->float_y;
+		break;
+	case RelLeft:
+		x = m->x + c->float_x;
+		y = m->y + (m->h - c->fh) / 2 + c->float_y;
+		break;
+	case RelRight:
+		x = m->x + m->w - c->fw - c->float_x;
+		y = m->y + (m->h - c->fh) / 2 + c->float_y;
+		break;
+	case RelTopLeft:
+	default:
+		x = m->x + c->float_x;
+		y = m->y + c->float_y;
+		break;
+	}
+	c->fx = floatposition(x, c->fw, m->x, m->w);
+	c->fy = floatposition(y, c->fh, m->y, m->h);
+}
+
+static void
 arrange(Monitor *m)
 {
 	Workspace *ws;
@@ -1055,8 +1440,13 @@ arrange(Monitor *m)
 		if (!c->fw) {
 			c->fw = (int)(m->w * FLOATW_PROP);
 			c->fh = (int)(m->h * FLOATH_PROP);
-			c->fx = m->x + (m->w - c->fw) / 2;
-			c->fy = m->y + (m->h - c->fh) / 2;
+			fitfloathints(c);
+			if (c->has_float_pos) {
+				applyfloatpos(c, m);
+			} else {
+				c->fx = m->x + (m->w - c->fw) / 2;
+				c->fy = m->y + (m->h - c->fh) / 2;
+			}
 		}
 		w = floatdimension(c->fw, c->minw, c->maxw, m->w);
 		h = floatdimension(c->fh, c->minh, c->maxh, m->h);
@@ -1799,13 +2189,16 @@ manage(Window w, XWindowAttributes *attrs)
 	};
 	unsigned int mods[] = { 0, LockMask, numlockmask, numlockmask | LockMask };
 	Monitor *m = selmon ? selmon : &mons[0];
-	Workspace *ws = &m->ws[m->curws];
+	Workspace *ws;
+	Column *col = NULL;
+	ResolvedRules rr;
 	XSetWindowAttributes frameattr = { .background_pixmap = None,
 		.event_mask = SubstructureRedirectMask | SubstructureNotifyMask };
 	/* The border is part of the client window itself, so the frame adds no
 	 * extents beyond it; tools like slop add border_width and extents separately. */
 	long extents[4] = { 0, 0, 0, 0 }, wmstate[2] = { 1, None };
 	Client *c, **tail;
+	int wsi, focus, wasactive, isfloat, at, oldsel, oldwin, oldlayer;
 	size_t i, j;
 
 	if (!(c = calloc(1, sizeof *c)))
@@ -1814,7 +2207,7 @@ manage(Window w, XWindowAttributes *attrs)
 	c->mon = m;
 	c->desktop = -1;
 	c->hidden = 1;
-	c->cx = c->cy = c->cw = c->ch = -1;
+	c->cx = c->cy = c->cw = c->ch = c->bw = -1;
 	for (tail = &clients; *tail; tail = &(*tail)->allnext)
 		;
 	*tail = c;
@@ -1834,25 +2227,101 @@ manage(Window w, XWindowAttributes *attrs)
 	XSelectInput(dpy, w, PropertyChangeMask);
 	c->takefocus = hasatom(w, wmatoms[WM_PROTOCOLS], wmatoms[WM_TAKE_FOCUS]);
 	readinputhint(c);
+	resolveclientrules(w, &rr);
+	c->has_float_pos = rr.has_float_pos;
+	c->float_rel = rr.float_rel;
+	c->float_x = rr.float_x;
+	c->float_y = rr.float_y;
+	readhints(c);
 	c->fullscreen = hasatom(w, netatoms[NET_WM_STATE],
 	                        netatoms[NET_WM_STATE_FULLSCREEN]);
+	if (rr.open_fullscreen == RuleOn)
+		c->fullscreen = 1;
+	else if (rr.open_fullscreen == RuleOff)
+		c->fullscreen = 0;
 	publishfs(c);
 
-	if (shouldfloat(w, ws, c->fullscreen)) {
-		floatattach(ws, c);
+	/* pick target monitor/workspace from the rules */
+	if (rr.open_monitor >= 1 && rr.open_monitor <= nmons)
+		m = &mons[rr.open_monitor - 1];
+	wsi = m->curws;
+	if (rr.open_workspace >= 1 && rr.open_workspace <= m->nws)
+		wsi = rr.open_workspace - 1;
+	ws = &m->ws[wsi];
+	c->mon = m;
+	wasactive = (m == selmon && wsi == m->curws);
+	focus = rr.open_focused == RuleOn ||
+	        (rr.open_focused == RuleUnset && wasactive);
+
+	if (rr.open_floating == RuleOn)
+		isfloat = 1;
+	else if (rr.open_floating == RuleOff)
+		isfloat = 0;
+	else
+		isfloat = shouldfloat(w, ws, c->fullscreen);
+
+	if (isfloat) {
+		floatattach_ex(ws, c, focus);
 		c->heightweight = 1.0;
-		readhints(c);
 		c->fw = border_outset(attrs->width, BORDER);
 		c->fh = border_outset(attrs->height, BORDER);
+		if (rr.default_col_width.kind == SizeFixed)
+			c->fw = MAX(1, rulecoord(rr.default_col_width.value));
+		else if (rr.default_col_width.kind == SizeProportion)
+			c->fw = MAX(1, (int)(m->w * rr.default_col_width.value + 0.5));
+		if (rr.default_win_height.kind == SizeFixed)
+			c->fh = MAX(1, rulecoord(rr.default_win_height.value));
+		else if (rr.default_win_height.kind == SizeProportion)
+			c->fh = MAX(1, (int)(m->h * rr.default_win_height.value + 0.5));
 		fitfloathints(c);
-		c->fx = m->x + (m->w - c->fw) / 2;
-		c->fy = m->y + (m->h - c->fh) / 2;
+		if (c->has_float_pos) {
+			applyfloatpos(c, m);
+		} else {
+			c->fx = m->x + (m->w - c->fw) / 2;
+			c->fy = m->y + (m->h - c->fh) / 2;
+		}
 	} else {
-		if (ws->n && !ws->layer)
-			saveview(&ws->temp, c, ws->scroll, ws->selwin);
-		else
-			clearview(&ws->temp);
-		coladd(ws, c, ws->n ? ws->sel + 1 : 0);
+		at = ws->n ? CLAMP(ws->sel + 1, 0, ws->n) : 0;
+		oldsel = ws->sel;
+		oldwin = ws->selwin;
+		oldlayer = ws->layer;
+		if (focus) {
+			if (ws->n && !ws->layer)
+				saveview(&ws->temp, c, ws->scroll, ws->selwin);
+			else
+				clearview(&ws->temp);
+		}
+		col = colinsert(ws, c, at, 0);
+		if (focus) {
+			ws->sel = CLAMP(at, 0, ws->n - 1);
+			ws->selwin = 0;
+			ws->layer = 0;
+		} else {
+			ws->sel = oldsel;
+			ws->selwin = oldwin;
+			ws->layer = oldlayer;
+		}
+		c->heightweight = 1.0;
+		if (rr.default_win_height.kind == SizeFixed) {
+			c->fixedh = MAX(1, rulecoord(rr.default_win_height.value));
+		} else if (rr.default_win_height.kind == SizeProportion) {
+			c->heightweight = rr.default_win_height.value > 0 ?
+			                  rr.default_win_height.value : 1.0;
+		} else if (rr.default_win_height.kind == SizeAuto) {
+			c->fixedh = 0;
+		}
+		if (rr.default_col_width.kind == SizeFixed) {
+			col->fixedw = MAX(1, rulecoord(rr.default_col_width.value));
+		} else if (rr.default_col_width.kind == SizeProportion) {
+			col->fixedw = 0;
+			col->prop = rr.default_col_width.value > 0 ?
+			            rr.default_col_width.value : COLW_PROP;
+		} else if (rr.default_col_width.kind == SizeAuto) {
+			col->fixedw = 0;
+			col->prop = COLW_PROP;
+		}
+		if (rr.open_maximized == RuleOn)
+			setcolmax(col, 1);
 	}
 	if (c->fullscreen)
 		fullscreenwidth(c, 1);
@@ -1863,7 +2332,17 @@ manage(Window w, XWindowAttributes *attrs)
 	XChangeProperty(dpy, w, wmatoms[WM_STATE], wmatoms[WM_STATE], 32,
 	                PropModeReplace, (unsigned char *)wmstate, 2);
 	wstail(m);
-	relayout(m);
+	if (wasactive || rr.open_focused == RuleOn) {
+		if (selmon && selmon != m)
+			clearviews(&selmon->ws[selmon->curws]);
+		if (wsi != m->curws)
+			switch_workspace(m, wsi, 0);
+		else
+			relayout(m);
+	} else {
+		rearrange(m);
+		publishdesktops();
+	}
 	publishclients();
 }
 
@@ -3248,6 +3727,7 @@ setup(void)
 	colfocus = alloccolor(colors[ColFocus]);
 	colnormal = alloccolor(colors[ColNormal]);
 	colurgent = alloccolor(colors[ColUrgent]);
+	initrules();
 	XkbSetDetectableAutoRepeat(dpy, True, &autorep);
 
 	updatenumlockmask();
@@ -3303,6 +3783,7 @@ cleanup(void)
 	for (i = 0; i < nmons; i++)
 		for (j = 0; j < mons[i].nws; j++)
 			free(mons[i].ws[j].col);
+	freerules();
 	XUngrabKey(dpy, AnyKey, AnyModifier, root);
 	XFreeCursor(dpy, resize_cursor);
 	XFreeCursor(dpy, move_cursor);

@@ -26,6 +26,7 @@
 #define ROOTMASK         (SubstructureRedirectMask | SubstructureNotifyMask | \
                           StructureNotifyMask | KeyPressMask | KeyReleaseMask)
 #define MAXMON           8
+#define MAXDESK          (MAXMON * MAXWS)
 #define NSTRUT           8
 
 typedef union {
@@ -52,7 +53,8 @@ enum {
 	NET_WM_WINDOW_TYPE_UTILITY, NET_SUPPORTING_WM_CHECK, NET_WM_NAME,
 	NET_UTF8, NET_WORKAREA, NET_FRAME_EXTENTS, NET_WM_STRUT,
 	NET_WM_STRUT_PARTIAL, NET_NUMBER_OF_DESKTOPS, NET_CURRENT_DESKTOP,
-	NET_DESKTOP_NAMES, NET_CLOSE_WINDOW, NETCOUNT
+	NET_DESKTOP_NAMES, NET_DESKTOP_VIEWPORT, NET_WM_DESKTOP, NET_CLOSE_WINDOW,
+	NETCOUNT
 };
 
 /* structs */
@@ -75,6 +77,7 @@ typedef struct Client {
 	int fixedh;		/* hand-set outer height (0 = automatic) */
 	double heightweight;	/* automatic height weight */
 	double colprop;		/* column width remembered while this client was alone */
+	long desktop;		/* last published _NET_WM_DESKTOP index */
 } Client;
 
 typedef struct Column {
@@ -87,10 +90,14 @@ typedef struct Workspace {
 	Column *col;		/* columns in left-to-right order */
 	Client *floats;		/* floating-layer stack */
 	Client *ffocus;		/* floating window that receives focus on the float layer */
-	Client *focushead;	/* tiled head whose screen position is kept stable */
+	Client *focuswin;	/* focused window whose screen position is kept stable */
+	Client *viewwin;	/* window whose column has a saved view offset */
+	Client *tempwin;	/* newly opened column; closing it restores tempscroll */
 	int n, sel, selwin;	/* column count, focused column, focused window in it */
 	int scroll, layer;	/* horizontal view offset, 0 = tiling, 1 = floats */
-	int focusx;		/* last x of focushead, for scroll stability */
+	int focusx, focusw;	/* last content x and width of focuswin's column */
+	int viewscroll, viewvalid;	/* saved offset for fullscreen/unfullscreen */
+	int tempscroll, tempselwin, tempvalid;
 } Workspace;
 
 typedef struct Monitor {
@@ -113,6 +120,13 @@ static struct {
 	int strut[12], partial;
 } docks[NSTRUT];
 static int ndocks;
+
+typedef struct {
+	Window w;
+	int hidden, pending;
+} DockWin;
+static DockWin dockwins[NSTRUT];
+static int ndockwins;
 
 /* function declarations */
 static void centercol(const Arg *a);
@@ -137,6 +151,7 @@ static void sendwinmon(const Arg *a);
 static void spawn(const Arg *a);
 static void stepcoltows(const Arg *a);
 static void stepwintows(const Arg *a);
+static void sync_docks(void);
 static void switchws(const Arg *a);
 static void togglefloat(const Arg *a);
 static void togglefs(const Arg *a);
@@ -272,35 +287,85 @@ publishworkarea(void)
 	                PropModeReplace, (unsigned char *)wa, 4);
 }
 
+static int
+desktopfind(long idx, Monitor **mp, int *wsp)
+{
+	int i;
+	long base = 0;
+
+	if (idx < 0)
+		return 0;
+	for (i = 0; i < nmons; i++) {
+		if (idx < base + mons[i].nws) {
+			*mp = &mons[i];
+			*wsp = (int)(idx - base);
+			return 1;
+		}
+		base += mons[i].nws;
+	}
+	return 0;
+}
+
+static void
+publishclientdesktop(Client *c, long desktop)
+{
+	if (c->desktop == desktop)
+		return;
+	XChangeProperty(dpy, c->win, netatoms[NET_WM_DESKTOP], XA_CARDINAL, 32,
+	                PropModeReplace, (unsigned char *)&desktop, 1);
+	c->desktop = desktop;
+}
+
 static void
 publishdesktops(void)
 {
-	static int last_count = -1, last_cur = -1;
-	static char last_names[MAXWS * 4];
-	Monitor *m = selmon ? selmon : &mons[0];
-	long cur = m->curws, num = m->nws;
-	char names[MAXWS * 4];
-	int i, len;
-	size_t off = 0;
+	static int last_n = -1, last_cur = -1;
+	static char last_names[MAXDESK * 4];
+	static long last_vp[MAXDESK * 2];
+	Monitor *sm = selmon ? selmon : &mons[0];
+	long cur = 0, num, vp[MAXDESK * 2];
+	char names[MAXDESK * 4];
+	Client *c;
+	int i, j, k, n = 0, off = 0, len;
 
-	for (i = 0; i < m->nws && i < MAXWS; i++) {
-		len = snprintf(names + off, sizeof names - off, "%d", i + 1);
-		if (len < 0 || (size_t)len >= sizeof names - off)
-			break;
-		off += (size_t)len + 1;
+	for (i = 0; i < nmons; i++) {
+		Monitor *m = &mons[i];
+		for (j = 0; j < m->nws && n < MAXDESK; j++, n++) {
+			Workspace *ws = &m->ws[j];
+			if (m == sm && j == m->curws)
+				cur = n;
+			len = snprintf(names + off, sizeof names - off, "%d", j + 1);
+			if (len < 0 || (size_t)len >= sizeof names - off)
+				break;
+			off += len + 1;
+			vp[2 * n] = m->headx;
+			vp[2 * n + 1] = m->heady;
+			for (k = 0; k < ws->n; k++)
+				for (c = ws->col[k].c; c; c = c->next)
+					publishclientdesktop(c, n);
+			for (c = ws->floats; c; c = c->next)
+				publishclientdesktop(c, n);
+		}
 	}
-	if (m->nws != last_count || memcmp(names, last_names, off) != 0) {
+	if (!n)
+		return;
+	num = n;
+	if (n != last_n || memcmp(names, last_names, (size_t)off) != 0 ||
+	    memcmp(vp, last_vp, (size_t)n * 2 * sizeof vp[0]) != 0) {
 		XChangeProperty(dpy, root, netatoms[NET_NUMBER_OF_DESKTOPS], XA_CARDINAL, 32,
 		                PropModeReplace, (unsigned char *)&num, 1);
 		XChangeProperty(dpy, root, netatoms[NET_DESKTOP_NAMES], netatoms[NET_UTF8], 8,
-		                PropModeReplace, (unsigned char *)names, (int)off);
-		last_count = m->nws;
-		memcpy(last_names, names, off);
+		                PropModeReplace, (unsigned char *)names, off);
+		XChangeProperty(dpy, root, netatoms[NET_DESKTOP_VIEWPORT], XA_CARDINAL, 32,
+		                PropModeReplace, (unsigned char *)vp, 2 * n);
+		last_n = n;
+		memcpy(last_names, names, (size_t)off);
+		memcpy(last_vp, vp, (size_t)n * 2 * sizeof vp[0]);
 	}
-	if (m->curws != last_cur) {
+	if (cur != last_cur) {
 		XChangeProperty(dpy, root, netatoms[NET_CURRENT_DESKTOP], XA_CARDINAL, 32,
 		                PropModeReplace, (unsigned char *)&cur, 1);
-		last_cur = m->curws;
+		last_cur = (int)cur;
 	}
 }
 
@@ -519,17 +584,24 @@ wsdelcol(Workspace *ws, int at)
 	wsclampsel(ws);
 }
 
-static void
-coladd(Workspace *ws, Client *c, int at)
+static Column *
+colinsert(Workspace *ws, Client *c, int at, double prop)
 {
 	Column *col;
 
 	at = CLAMP(at, 0, ws->n);
 	col = wsinscol(ws, at);
-	col->prop = c->colprop > 0 ? c->colprop : COLW_PROP;
+	col->prop = prop > 0 ? prop : c->colprop > 0 ? c->colprop : COLW_PROP;
 	col->c = c;
 	c->next = NULL;
-	ws->sel = at;
+	return col;
+}
+
+static void
+coladd(Workspace *ws, Client *c, int at)
+{
+	colinsert(ws, c, at, 0);
+	ws->sel = CLAMP(at, 0, ws->n - 1);
 	ws->selwin = 0;
 	ws->layer = 0;
 }
@@ -612,12 +684,17 @@ place(Client *c, int x, int y, int w, int h, int bw)
 	unsigned frame_mask = 0, client_mask = 0;
 	int moved = 0, grew;
 
-	/* clip frame to monitor work area; park off-screen if completely outside */
+	/* clip frame to monitor work area (or the full head for fullscreen) */
 	if (m) {
-		gx = MAX(x, m->x);
-		gy = MAX(y, m->y);
-		gw = MIN(x + w, m->x + m->w) - gx;
-		gh = MIN(y + h, m->y + m->h) - gy;
+		int cx = c->fullscreen ? m->headx : m->x;
+		int cy = c->fullscreen ? m->heady : m->y;
+		int cw = c->fullscreen ? m->headw : m->w;
+		int ch = c->fullscreen ? m->headh : m->h;
+
+		gx = MAX(x, cx);
+		gy = MAX(y, cy);
+		gw = MIN(x + w, cx + cw) - gx;
+		gh = MIN(y + h, cy + ch) - gy;
 		if (gw < 1 || gh < 1) { gx = gy = -1; gw = gh = 1; }
 	}
 	if (c->gx != gx || c->gy != gy || c->gw != gw || c->gh != gh) {
@@ -709,46 +786,98 @@ colx(Workspace *ws, int i, Monitor *m)
 }
 
 static void
+syncfocuspos(Workspace *ws, Monitor *m)
+{
+	ws->focuswin = ws->n ? colat(&ws->col[ws->sel], ws->selwin) : NULL;
+	ws->focusx = ws->n ? colx(ws, ws->sel, m) : 0;
+	ws->focusw = ws->n ? colwidth(ws, ws->sel, m) : 0;
+}
+
+static void
+savetempview(Workspace *ws, Client *c)
+{
+	ws->tempscroll = ws->scroll;
+	ws->tempselwin = ws->selwin;
+	ws->tempwin = c;
+	ws->tempvalid = 1;
+}
+
+static void
+cleartempview(Workspace *ws)
+{
+	ws->tempwin = NULL;
+	ws->tempvalid = 0;
+}
+
+static void
+clearviews(Workspace *ws)
+{
+	ws->viewwin = NULL;
+	ws->viewvalid = 0;
+	cleartempview(ws);
+	ws->focuswin = NULL;
+	ws->focusx = -1;
+	ws->focusw = 0;
+}
+
+static void
 ensurevisible(Monitor *m)
 {
 	Workspace *ws = &m->ws[m->curws];
-	int view = m->w - 2 * GAP, x, w, total, mins = 0, maxs, first, last, keep = 0;
+	Client *focused;
+	int view = m->w - 2 * GAP, x, w, total;
 
 	if (!ws->n || ws->sel < 0 || ws->sel >= ws->n) {
 		ws->scroll = 0;
-		ws->focushead = NULL;
-		ws->focusx = -1;
+		clearviews(ws);
 		return;
 	}
+	/* Saved offsets are only valid while their window stays in the focused column. */
+	if (ws->viewvalid && colindex(&ws->col[ws->sel], ws->viewwin) < 0)
+		ws->viewvalid = 0;
+	if (ws->tempvalid && colindex(&ws->col[ws->sel], ws->tempwin) < 0)
+		ws->tempvalid = 0;
+
+	focused = colat(&ws->col[ws->sel], ws->selwin);
 	total = colx(ws, ws->n, m) - GAP;
 	x = colx(ws, ws->sel, m);
 	w = colwidth(ws, ws->sel, m);
 
-	/* keep focused column stationary on screen when columns around it change */
-	if (ws->focusx >= 0 && ws->focushead == ws->col[ws->sel].c && ws->focusx != x) {
+	/* Keep the focused window stationary on screen while the same column is
+	 * focused: columns to its left opening, closing or resizing only shift x,
+	 * which is compensated in scroll. The normal bounds clamping is skipped
+	 * so the compensation is not undone. */
+	if (ws->focusx >= 0 && ws->focusw == w &&
+	    (ws->focuswin == focused || ws->focusx == x)) {
 		ws->scroll += x - ws->focusx;
-		keep = 1;
+		ws->focuswin = focused;
+		ws->focusx = x;
+		ws->focusw = w;
+		return;
 	}
-	ws->focushead = ws->col[ws->sel].c;
+	ws->focuswin = focused;
 	ws->focusx = x;
+	ws->focusw = w;
 
-	if (!keep) {
-		if (w >= view) {
-			ws->scroll = x;
-			return;
-		}
-		if (x < ws->scroll)
-			ws->scroll = x;
-		if (x + w > ws->scroll + view)
-			ws->scroll = x + w - view;
+	if (w >= view) {
+		ws->scroll = x;
+		return;
 	}
-	first = colwidth(ws, 0, m);
-	last = colwidth(ws, ws->n - 1, m);
-	maxs = MAX(0, total - view);
-	if (first < view) mins = -(view - first) / 2;
-	if (last < view)  maxs += (view - last) / 2;
-	if (!keep && ws->scroll > maxs) ws->scroll = maxs;
-	if (ws->scroll < mins) ws->scroll = mins;
+	if (x < ws->scroll)
+		ws->scroll = x;
+	if (x + w > ws->scroll + view)
+		ws->scroll = x + w - view;
+
+	int first = colwidth(ws, 0, m);
+	int last = colwidth(ws, ws->n - 1, m);
+	int maxs = MAX(0, total - view);
+	int mins = first < view ? -(view - first) / 2 : 0;
+	if (last < view)
+		maxs += (view - last) / 2;
+	if (ws->scroll > maxs)
+		ws->scroll = maxs;
+	if (ws->scroll < mins)
+		ws->scroll = mins;
 }
 
 static void
@@ -825,9 +954,10 @@ arrangecol(Workspace *ws, int ci, Monitor *m, int x, int areay,
 			used_h += h;
 		}
 		h = CLAMP(h, 1, MAX(1, areaheight - (y - areay)));
-		if (c->fullscreen)
-			place(c, c == focused_tile ? m->x : x, m->y, m->w, m->h, FS_BORDER);
-		else
+			if (c->fullscreen)
+				place(c, c == focused_tile ? m->headx : x, m->heady,
+				      m->headw, m->headh, FS_BORDER);
+			else
 			place(c, x, y, cw, h, BORDER);
 		y += h + GAP;
 	}
@@ -874,7 +1004,7 @@ arrange(Monitor *m)
 	}
 	for (c = ws->floats; c; c = c->next) {
 		if (c->fullscreen) {
-			place(c, m->x, m->y, m->w, m->h, FS_BORDER);
+			place(c, m->headx, m->heady, m->headw, m->headh, FS_BORDER);
 			continue;
 		}
 		if (!c->fw) {
@@ -891,10 +1021,19 @@ arrange(Monitor *m)
 			h = MIN(border_outset(c->minh, BORDER), m->h);
 		if (c->maxw) w = MIN(w, border_outset(c->maxw, BORDER));
 		if (c->maxh) h = MIN(h, border_outset(c->maxh, BORDER));
-		keepw = on_screen_minimum(c->fw);
-		keeph = on_screen_minimum(c->fh);
-		c->fx = CLAMP(c->fx, m->x + keepw - c->fw, m->x + m->w - keepw);
-		c->fy = CLAMP(c->fy, m->y + keeph - c->fh, m->y + m->h - keeph);
+		if (c->fw >= m->w) {
+			/* windows larger than the screen align to the top-left */
+			c->fx = m->x;
+		} else {
+			keepw = on_screen_minimum(c->fw);
+			c->fx = CLAMP(c->fx, m->x + keepw - c->fw, m->x + m->w - keepw);
+		}
+		if (c->fh >= m->h) {
+			c->fy = m->y;
+		} else {
+			keeph = on_screen_minimum(c->fh);
+			c->fy = CLAMP(c->fy, m->y + keeph - c->fh, m->y + m->h - keeph);
+		}
 		place(c, c->fx, c->fy, w, h, BORDER);
 	}
 	raisefloats(m);
@@ -1121,13 +1260,43 @@ docktype(Window w)
 	return 0;
 }
 
+static DockWin *
+dockwinfind(Window w)
+{
+	int i;
+
+	for (i = 0; i < ndockwins; i++)
+		if (dockwins[i].w == w)
+			return &dockwins[i];
+	return NULL;
+}
+
+static void
+dockwindrop(Window w)
+{
+	int i;
+
+	for (i = 0; i < ndockwins; i++)
+		if (dockwins[i].w == w) {
+			dockwins[i] = dockwins[--ndockwins];
+			return;
+		}
+}
+
 static void
 mapdock(Window w, int type)
 {
 	XSelectInput(dpy, w, PropertyChangeMask);
+	if (type == DockType && !dockwinfind(w) && ndockwins < NSTRUT) {
+		dockwins[ndockwins].w = w;
+		dockwins[ndockwins].hidden = 0;
+		dockwins[ndockwins].pending = 0;
+		ndockwins++;
+	}
 	XMapWindow(dpy, w);
 	if (type == DesktopType)
 		XLowerWindow(dpy, w);
+	sync_docks();
 }
 
 static void
@@ -1187,9 +1356,9 @@ migratemon(Monitor *from, Monitor *to)
 			c->mon = to;
 			floatattach(tw, c);
 		}
-		free(ws->col);
-		memset(ws, 0, sizeof *ws);
-		ws->focusx = -1;
+			free(ws->col);
+			memset(ws, 0, sizeof *ws);
+			clearviews(ws);
 	}
 	wstail(to);
 	from->curws = 0;
@@ -1301,8 +1470,7 @@ recheckmons(void)
 			for (k = 0; k < ws->n; k++)
 				for (c = ws->col[k].c; c; c = c->next)
 					c->mon = &mons[i];
-			ws->focushead = NULL;
-			ws->focusx = -1;
+			clearviews(ws);
 			ws->scroll = 0;
 		}
 		if (mons[i].curws >= mons[i].nws)
@@ -1399,12 +1567,39 @@ setvisible(Client *c, int vis)
 	c->hidden = !vis;
 }
 
+/* Hide dock/panel windows while a focused window is fullscreen. */
+static void
+sync_docks(void)
+{
+	int i, hide = 0;
+
+	for (i = 0; i < nmons; i++) {
+		Client *f = focused(&mons[i]);
+		if (f && f->fullscreen && !f->floating) {
+			hide = 1;
+			break;
+		}
+	}
+	for (i = 0; i < ndockwins; i++) {
+		DockWin *d = &dockwins[i];
+		if (hide && !d->hidden) {
+			d->hidden = 1;
+			d->pending = 1;
+			XUnmapWindow(dpy, d->w);
+		} else if (!hide && d->hidden) {
+			d->hidden = 0;
+			XMapWindow(dpy, d->w);
+		}
+	}
+}
+
 static void
 syncmap(Monitor *m)
 {
-	int i, j;
-	Client *c;
+	int i, j, hidefloats;
+	Client *c, *f = focused(m);
 
+	hidefloats = f && f->fullscreen && !f->floating;
 	for (i = 0; i < m->nws; i++) {
 		int vis = (m->curws == i);
 		Workspace *ws = &m->ws[i];
@@ -1412,8 +1607,9 @@ syncmap(Monitor *m)
 			for (c = ws->col[j].c; c; c = c->next)
 				setvisible(c, vis);
 		for (c = ws->floats; c; c = c->next)
-			setvisible(c, vis);
+			setvisible(c, vis && !hidefloats);
 	}
+	sync_docks();
 }
 
 static void
@@ -1458,6 +1654,8 @@ switch_workspace(Monitor *m, int idx, int bottom)
 	if (idx >= m->nws)
 		idx = m->nws - 1;
 	old = m->curws;
+	clearviews(&m->ws[old]);
+	clearviews(&m->ws[idx]);
 	m->curws = idx;
 	ws = &m->ws[idx];
 	if (ws->sel >= ws->n)
@@ -1474,17 +1672,23 @@ static void
 focusclient(Client *c)
 {
 	Monitor *m;
+	Workspace *ws;
 	int wsi, ci = 0, wi = 0, fl = 0;
 
 	if (!c || !(m = c->mon) || (wsi = wsfind(m, c, &ci, &wi, &fl)) < 0)
 		return;
+	ws = &m->ws[wsi];
 	if (fl) {
-		m->ws[wsi].ffocus = c;
-		m->ws[wsi].layer = 1;
+		if (ws->layer != 1 || ws->ffocus != c)
+			clearviews(ws);
+		ws->ffocus = c;
+		ws->layer = 1;
 	} else {
-		m->ws[wsi].sel = ci;
-		m->ws[wsi].selwin = wi;
-		m->ws[wsi].layer = 0;
+		if (ws->layer != 0 || ws->sel != ci || ws->selwin != wi)
+			clearviews(ws);
+		ws->sel = ci;
+		ws->selwin = wi;
+		ws->layer = 0;
 	}
 	if (wsi != m->curws)
 		switch_workspace(m, wsi, 0);
@@ -1562,6 +1766,7 @@ manage(Window w, XWindowAttributes *attrs)
 		die("out of memory");
 	c->win = w;
 	c->mon = m;
+	c->desktop = -1;
 	c->hidden = 1;
 	c->cx = c->cy = c->cw = c->ch = -1;
 	for (tail = &clients; *tail; tail = &(*tail)->allnext)
@@ -1596,9 +1801,13 @@ manage(Window w, XWindowAttributes *attrs)
 		fitfloathints(c);
 		c->fx = m->x + (m->w - c->fw) / 2;
 		c->fy = m->y + (m->h - c->fh) / 2;
-	} else {
-		coladd(ws, c, ws->n ? ws->sel + 1 : 0);
-	}
+		} else {
+			if (ws->n && !ws->layer)
+				savetempview(ws, c);
+			else
+				cleartempview(ws);
+			coladd(ws, c, ws->n ? ws->sel + 1 : 0);
+		}
 	if (c->fullscreen)
 		fullscreenwidth(c, 1);
 
@@ -1639,6 +1848,7 @@ unmanage(Client *c, int destroyed)
 		XReparentWindow(dpy, c->win, root, c->cx, c->cy);
 		XChangeProperty(dpy, c->win, wmatoms[WM_STATE], wmatoms[WM_STATE], 32,
 		                PropModeReplace, (unsigned char *)&wmstate, 1);
+		XDeleteProperty(dpy, c->win, netatoms[NET_WM_DESKTOP]);
 	}
 	XDestroyWindow(dpy, c->frame);
 	if (dockupdate(c->win, 1))
@@ -1646,12 +1856,33 @@ unmanage(Client *c, int destroyed)
 
 	if ((wsidx = wsfind(m, c, &colidx, &winidx, &isfloat)) >= 0) {
 		ws = &m->ws[wsidx];
-		if (isfloat)
+		if (isfloat) {
+			if (ws->tempwin == c)
+				ws->tempvalid = 0;
 			floatdetach(ws, c);
-		else {
-			if (ws->focushead == c)
-				ws->focushead = NULL;
+		} else {
+			int restoretemp = ws->tempvalid && ws->tempwin == c &&
+			                  wassel && colidx == ws->sel &&
+			                  colcount(&ws->col[colidx]) == 1;
+			if (ws->focuswin == c)
+				ws->focuswin = NULL;
+			if (ws->viewwin == c)
+				ws->viewvalid = 0;
+			if (!restoretemp && (ws->tempwin == c || colidx < ws->sel))
+				ws->tempvalid = 0;
 			wsunlink(ws, colidx, c);
+			if (restoretemp) {
+				ws->tempvalid = 0;
+				ws->tempwin = NULL;
+				if (colidx > 0 && ws->n) {
+					ws->sel = colidx - 1;
+					ws->selwin = CLAMP(ws->tempselwin, 0,
+					    MAX(0, colcount(&ws->col[ws->sel]) - 1));
+				}
+				ws->layer = 0;
+				ws->scroll = ws->tempscroll;
+				syncfocuspos(ws, m);
+			}
 		}
 	}
 	free(c);
@@ -1665,12 +1896,52 @@ unmanage(Client *c, int destroyed)
 }
 
 static void
+savefsview(Client *c, Monitor *m)
+{
+	Workspace *ws;
+	int wsidx, ci = 0, isfloat = 0;
+
+	if (!m || (wsidx = wsfind(m, c, &ci, NULL, &isfloat)) < 0 ||
+	    wsidx != m->curws || c != focused(m))
+		return;
+	ws = &m->ws[wsidx];
+	if (!isfloat && ws->col[ci].maximized)
+		return;
+	ws->viewwin = c;
+	ws->viewscroll = ws->scroll;
+	ws->viewvalid = 1;
+}
+
+static void
+restorefsview(Client *c, Monitor *m)
+{
+	Workspace *ws;
+	int wsidx;
+
+	if (!m || (wsidx = wsfind(m, c, NULL, NULL, NULL)) < 0)
+		return;
+	ws = &m->ws[wsidx];
+	if (!ws->viewvalid)
+		return;
+	ws->viewvalid = 0;
+	ws->viewwin = NULL;
+	if (wsidx != m->curws)
+		return;
+	ws->scroll = ws->viewscroll;
+	syncfocuspos(ws, m);
+}
+
+static void
 fullscreen_off(Client *c)
 {
+	int wasnormal = c->fsmaximized;
+
 	fullscreenwidth(c, 0);
 	c->fullscreen = c->fswasfloat = c->fsexpelled = 0;
 	c->fsanchorwin = None;
 	publishfs(c);
+	if (wasnormal)
+		restorefsview(c, c->mon);
 }
 
 static void
@@ -1691,6 +1962,10 @@ togglefloating(Client *c)
 	} else {
 		floatdetach(ws, c);
 		c->floating = 0;
+		if (ws->n)
+			savetempview(ws, c);
+		else
+			cleartempview(ws);
 		coladd(ws, c, ws->n ? ws->sel + 1 : 0);
 	}
 	relayout(m);
@@ -1718,9 +1993,9 @@ fsexpel(Client *c, Monitor *m)
 	c->fsanchorwin = sibling ? sibling->win : None;
 	colunlink(col, c);
 	coladd(ws, c, ws->n);
-	if (ws->focushead == c) {
-		ws->focushead = NULL;
-		ws->focusx = -1;
+	if (ws->focuswin == c) {
+		ws->focuswin = NULL;
+		ws->focusx = -1; ws->focusw = 0;
 	}
 }
 
@@ -1776,6 +2051,8 @@ setfullscreen(Client *c, int on)
 
 	if (!m || on == c->fullscreen)
 		return;
+	if (on && !c->fullscreen)
+		savefsview(c, m);
 	if (c->floating) {
 		if (!on)
 			return;
@@ -1789,16 +2066,30 @@ setfullscreen(Client *c, int on)
 	if (on && !c->fullscreen) {
 		fsexpel(c, m);
 	} else if (!on && c->fullscreen && c->fsexpelled) {
+		int wasnormal = c->fsmaximized;
+
 		fullscreenwidth(c, 0);
 		fsrestore(c, m);
 		c->fullscreen = 0;
 		publishfs(c);
+		if (wasnormal)
+			restorefsview(c, m);
 		relayout(m);
 		return;
 	}
-	fullscreenwidth(c, on);
-	c->fullscreen = on;
-	publishfs(c);
+	if (!on) {
+		int wasnormal = c->fsmaximized;
+
+		fullscreenwidth(c, 0);
+		c->fullscreen = 0;
+		publishfs(c);
+		if (wasnormal)
+			restorefsview(c, m);
+	} else {
+		fullscreenwidth(c, 1);
+		c->fullscreen = 1;
+		publishfs(c);
+	}
 	relayout(m);
 }
 
@@ -1862,6 +2153,7 @@ focusfloat(int dx, int dy)
 	if (!best)
 		return 0;
 	ws->ffocus = best;
+	clearviews(ws);
 	applyfocus(m);
 	return 1;
 }
@@ -2033,8 +2325,12 @@ focusmon(const Arg *a)
 {
 	Monitor *t = selmon ? mondir(selmon, a->d.x, a->d.y) : NULL;
 
-	if (t)
+	if (t) {
+		if (selmon && selmon != t)
+			clearviews(&selmon->ws[selmon->curws]);
+		clearviews(&t->ws[t->curws]);
 		relayout(t);
+	}
 }
 
 static void
@@ -2080,11 +2376,14 @@ focuscol(const Arg *a)
 		ws->layer = 0;
 		ws->sel += dir;
 		ws->selwin = 0;
+		clearviews(ws);
 		relayout(m);
 		return;
 	}
-	if (CROSS_EDGE && (t = mondir(m, dir, 0)))
+	if (CROSS_EDGE && (t = mondir(m, dir, 0))) {
+		clearviews(&t->ws[t->curws]);
 		relayout(t);
+	}
 }
 
 static void
@@ -2107,6 +2406,7 @@ focuswin(const Arg *a)
 			return;
 		ws->selwin += dir;
 		ws->layer = 0;
+		clearviews(ws);
 		arrange(m);
 		applyfocus(m);
 		return;
@@ -2142,7 +2442,7 @@ movecol(const Arg *a)
 	ws->col[ws->sel] = ws->col[ws->sel + dir];
 	ws->col[ws->sel + dir] = tmp;
 	ws->sel += dir;
-	ws->focusx = -1;
+	clearviews(ws);
 	relayout(m);
 }
 
@@ -2171,6 +2471,7 @@ movewin(const Arg *a)
 		colunlink(col, c);
 		collink(col, c, ws->selwin + dir);
 		ws->selwin += dir;
+		clearviews(ws);
 		arrange(m);
 		applyfocus(m);
 		return;
@@ -2196,7 +2497,7 @@ consume_or_expel_window(const Arg *a)
 	Workspace *ws;
 	Column *col;
 	Client *c, *x;
-	int dir = a->i, ci, dst;
+	int dir = a->i, ci, dst, restoreprev = 0, prevscroll = 0;
 
 	if (!m)
 		return;
@@ -2209,27 +2510,43 @@ consume_or_expel_window(const Arg *a)
 	if (!(c = colat(col, ws->selwin)) || c->fullscreen)
 		return;
 	if (colcount(col) > 1) {
+		/* multi-window column: expel the focused window into its own column */
+		double prop = col->prop;
+		dst = dir < 0 ? ci : ci + 1;
+		clearviews(ws);
+		if (dir > 0)
+			savetempview(ws, c);
 		colrem(col, c);
-		coladd(ws, c, dir < 0 ? ci : ci + 1);
-	} else if ((dir < 0 && ci > 0) || (dir > 0 && ci < ws->n - 1)) {
+		c->fixedh = 0;
+		c->heightweight = 1.0;
+		colinsert(ws, c, dst, prop);
+		ws->sel = dst;
+		ws->selwin = 0;
+	} else {
+		/* lone window: consume it at the bottom of the adjacent column */
 		dst = ci + dir;
+		if (dst < 0 || dst >= ws->n)
+			return;
 		for (x = ws->col[dst].c; x; x = x->next)
 			if (x->fullscreen)
 				return;
+		/* niri restores the previous column's view when the new right-hand
+		 * column (just opened) is consumed back to the left. */
+		if (dir < 0 && ci > 0 && ws->tempvalid && ws->tempwin == c) {
+			restoreprev = 1;
+			prevscroll = ws->tempscroll;
+		}
+		clearviews(ws);
 		colrem(col, c);
 		c->fixedh = 0;
 		c->heightweight = 1.0;
 		collink(&ws->col[dst], c, colcount(&ws->col[dst]));
-		if (!col->c) {
-			wsdelcol(ws, ci);
-			if (dst > ci)
-				dst--;
-		}
-		ws->sel = dst;
-		ws->selwin = colcount(&ws->col[dst]) - 1;
-	} else {
-		return;
+		wsdelcol(ws, ci);
+		ws->sel = dir < 0 ? ci - 1 : ci;
+		ws->selwin = colcount(&ws->col[ws->sel]) - 1;
 	}
+	if (restoreprev)
+		ws->scroll = prevscroll;
 	relayout(m);
 }
 
@@ -2282,7 +2599,10 @@ togglelayer(const Arg *a)
 	if (!selmon || !(ws = &selmon->ws[selmon->curws])->ffocus)
 		return;
 	ws->layer = !ws->layer;
+	clearviews(ws);
+	syncmap(selmon);
 	applyfocus(selmon);
+	raisefloats(selmon);
 }
 
 static void
@@ -2292,10 +2612,17 @@ togglemax(const Arg *a)
 	Workspace *ws;
 	Column *col;
 
-	if (!m || !(ws = &m->ws[m->curws])->n || (ws->layer && ws->ffocus))
+	if (!m || !(ws = &m->ws[m->curws])->n || (ws->layer && ws->ffocus) ||
+	    !sel || sel->fullscreen)
 		return;
 	col = &ws->col[ws->sel];
-	setcolmax(col, !col->maximized);
+	if (!col->maximized) {
+		savefsview(sel, m);
+		setcolmax(col, 1);
+	} else {
+		setcolmax(col, 0);
+		restorefsview(sel, m);
+	}
 	relayout(m);
 }
 
@@ -2318,7 +2645,7 @@ centercol(const Arg *a)
 	if (!ws->n)
 		return;
 	ws->scroll = colx(ws, ws->sel, m) +
-	             colwidth(ws, ws->sel, m) / 2 - (m->w - 2 * GAP) / 2;
+	             (colwidth(ws, ws->sel, m) - (m->w - 2 * GAP)) / 2;
 	relayout(m);
 }
 
@@ -2613,11 +2940,20 @@ unmapnotify(XEvent *e)
 {
 	Window w = e->xunmap.window;
 	Client *c = wintoclient(w);
+	DockWin *d;
 
 	if (c && (!c->hidden || e->xunmap.send_event))
 		unmanage(c, 0);
-	else if (!c)
+	else if (!c) {
+		if ((d = dockwinfind(w))) {
+			if (d->pending) {
+				d->pending = 0;
+				return;
+			}
+			dockwindrop(w);
+		}
 		updatestruts(w, 1);
+	}
 }
 
 static void
@@ -2626,6 +2962,7 @@ destroynotify(XEvent *e)
 	Window w = e->xdestroywindow.window;
 	Client *c;
 
+	dockwindrop(w);
 	updatestruts(w, 1);
 	if ((c = wintoclient(w)))
 		unmanage(c, 1);
@@ -2638,7 +2975,14 @@ clientmessage(XEvent *e)
 	Client *c = wintoclient(ev->window);
 
 	if (ev->message_type == netatoms[NET_CURRENT_DESKTOP]) {
-		switch_workspace(selmon, (int)ev->data.l[0], 0);
+		Monitor *target;
+		int local;
+
+		if (desktopfind(ev->data.l[0], &target, &local)) {
+			if (selmon && selmon != target)
+				clearviews(&selmon->ws[selmon->curws]);
+			switch_workspace(target, local, 0);
+		}
 		return;
 	}
 	if (!c)
@@ -2776,6 +3120,8 @@ initatoms(void)
 		[NET_NUMBER_OF_DESKTOPS]     = "_NET_NUMBER_OF_DESKTOPS",
 		[NET_CURRENT_DESKTOP]        = "_NET_CURRENT_DESKTOP",
 		[NET_DESKTOP_NAMES]          = "_NET_DESKTOP_NAMES",
+		[NET_DESKTOP_VIEWPORT]       = "_NET_DESKTOP_VIEWPORT",
+		[NET_WM_DESKTOP]             = "_NET_WM_DESKTOP",
 		[NET_CLOSE_WINDOW]           = "_NET_CLOSE_WINDOW",
 	};
 	static const char *const wmnames[WMCOUNT] = {
@@ -2916,6 +3262,7 @@ setup(void)
 				netatoms[NET_WM_STRUT_PARTIAL],
 				netatoms[NET_WM_NAME], netatoms[NET_NUMBER_OF_DESKTOPS],
 				netatoms[NET_CURRENT_DESKTOP], netatoms[NET_DESKTOP_NAMES],
+				netatoms[NET_DESKTOP_VIEWPORT], netatoms[NET_WM_DESKTOP],
 				netatoms[NET_CLOSE_WINDOW]
 			};
 		XChangeProperty(dpy, root, netatoms[NET_SUPPORTED], XA_ATOM, 32,
@@ -2933,6 +3280,11 @@ cleanup(void)
 	shutting_down = 1;
 	while (clients)
 		unmanage(clients, 0);
+	for (i = 0; i < ndockwins; i++)
+		if (dockwins[i].hidden) {
+			dockwins[i].hidden = 0;
+			XMapWindow(dpy, dockwins[i].w);
+		}
 	for (i = 0; i < nmons; i++)
 		for (j = 0; j < mons[i].nws; j++)
 			free(mons[i].ws[j].col);

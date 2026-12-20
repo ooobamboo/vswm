@@ -122,9 +122,14 @@ describe a bar on an internal monitor edge.
 
 vswm publishes `_NET_SUPPORTED`, `_NET_SUPPORTING_WM_CHECK`, `_NET_CLIENT_LIST`,
 `_NET_ACTIVE_WINDOW`, `_NET_FRAME_EXTENTS`, `_NET_WORKAREA`, `_NET_NUMBER_OF_DESKTOPS`,
-`_NET_CURRENT_DESKTOP`, and `_NET_DESKTOP_NAMES`. A bar can use these plus the active
-client's `_NET_WM_NAME`/`WM_NAME` to display workspace and title information.
-The desktop count/names/current desktop and `_NET_WORKAREA` (four values) describe the
+`_NET_CURRENT_DESKTOP`, `_NET_DESKTOP_NAMES`, `_NET_DESKTOP_VIEWPORT`, and
+`_NET_WM_DESKTOP`. The EWMH desktop list is global and flattened in monitor order: every
+monitor's workspaces appear as consecutive desktops whose `_NET_DESKTOP_VIEWPORT` entry is
+that monitor's head origin, names restart at 1 per monitor, and `_NET_CURRENT_DESKTOP` is
+the selected monitor's current workspace. `_NET_WM_DESKTOP` is kept up to date as windows
+move between workspaces or monitors. This lets bars such as polybar's
+`internal/xworkspaces` with `group-by-monitor = true` and `pin-workspaces = true` show
+each monitor's own workspaces. `_NET_WORKAREA` stays a single four-value rectangle for the
 selected monitor.
 
 vswm handles `_NET_ACTIVE_WINDOW`, `_NET_CLOSE_WINDOW`, `_NET_CURRENT_DESKTOP`, and
@@ -136,7 +141,9 @@ fullscreen is the only state vswm adds or removes.
 
 - No built-in bar or text rendering; settings are compile-time with no runtime reload.
 - EWMH support is partial: fullscreen is the only supported `_NET_WM_STATE`; no
-  `_NET_WM_DESKTOP`, client stacking list (`_NET_CLIENT_LIST_STACKING`), or `_NET_WM_PING`.
+  client stacking list (`_NET_CLIENT_LIST_STACKING`) or `_NET_WM_PING`. EWMH has only one
+  current desktop, so a bar on a non-focused monitor cannot mark that monitor's current
+  workspace as active from EWMH desktop state alone.
 - Xinerama output names are unavailable. At most eight monitors and 16 workspaces per monitor
   are supported. Monitor discovery is refreshed when the root window is resized.
 - A column taller than its monitor can extend below the screen. A client withdrawing itself

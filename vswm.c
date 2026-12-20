@@ -44,7 +44,7 @@ typedef struct {
 	int norepeat;
 } Bind;
 
-/* window rules (see docs/window-rules-plan.md) */
+/* window rules */
 enum { RuleUnset = 0, RuleOff, RuleOn };
 enum { SizeUnset = 0, SizeAuto, SizeProportion, SizeFixed };
 enum { RelTopLeft, RelTopRight, RelBottomLeft, RelBottomRight,

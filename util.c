@@ -11,21 +11,37 @@
 
 #include "util.h"
 
-void
-die(const char *fmt, ...)
+static void
+vwarn(const char *fmt, va_list ap)
 {
-	va_list ap;
-
-	va_start(ap, fmt);
-	fprintf(stderr, "%s: ", argv0);
+	fprintf(stderr, "%s: ", argv0 ? argv0 : "vswm");
 	vfprintf(stderr, fmt, ap);
-	va_end(ap);
 	if (fmt[0] && fmt[strlen(fmt) - 1] == ':') {
 		fputc(' ', stderr);
 		perror(NULL);
 	} else {
 		fputc('\n', stderr);
 	}
+}
+
+void
+warn(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vwarn(fmt, ap);
+	va_end(ap);
+}
+
+void
+die(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vwarn(fmt, ap);
+	va_end(ap);
 	exit(EXIT_FAILURE);
 }
 

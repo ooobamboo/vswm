@@ -8,6 +8,7 @@
 extern Display *dpy;
 extern const char *argv0;
 
+void warn(const char *fmt, ...);
 void die(const char *fmt, ...);
 int handle_x_error(Display *d, XErrorEvent *e);
 int handle_startup_x_error(Display *d, XErrorEvent *e);

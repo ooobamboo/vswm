@@ -46,7 +46,7 @@ die(const char *fmt, ...)
 }
 
 int
-handle_x_error(Display *d, XErrorEvent *e)
+xerror(Display *d, XErrorEvent *e)
 {
 	(void)d;
 	if (e->error_code == BadWindow || e->error_code == BadMatch ||
@@ -58,7 +58,7 @@ handle_x_error(Display *d, XErrorEvent *e)
 }
 
 int
-handle_startup_x_error(Display *d, XErrorEvent *e)
+xerrorstart(Display *d, XErrorEvent *e)
 {
 	(void)d;
 	(void)e;
@@ -67,18 +67,18 @@ handle_startup_x_error(Display *d, XErrorEvent *e)
 }
 
 void
-handle_sigchld(int sig)
+sigchld(int sig)
 {
-	int saved_errno = errno;
+	int savederrno = errno;
 
 	(void)sig;
 	while (waitpid(-1, NULL, WNOHANG) > 0)
 		;
-	errno = saved_errno;
+	errno = savederrno;
 }
 
 void
-spawn_program(const char *const *av)
+spawnprog(const char *const *av)
 {
 	pid_t pid = fork();
 

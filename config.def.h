@@ -40,65 +40,65 @@ static const char *const menucmd[] = { "bemenu-run", NULL };
 /* { modifiers, keysym, func, arg, norepeat } */
 static const Bind keys[] = {
 	/* spawn and session */
-	{ MODKEY|ShiftMask,             XK_Return,    spawn,       {.v = xtermcmd} },
-	{ MODKEY,                       XK_d,         spawn,       {.v = menucmd} },
-	{ MODKEY|ShiftMask,             XK_c,         killclient,  {0}, 1 },
-	{ MODKEY|ShiftMask,             XK_q,         quit,        {0} },
+	{ MODKEY|ShiftMask,             XK_Return,    spawn,        {.v = xtermcmd} },
+	{ MODKEY,                       XK_d,         spawn,        {.v = menucmd} },
+	{ MODKEY|ShiftMask,             XK_c,         killclient,   {0}, 1 },
+	{ MODKEY|ShiftMask,             XK_q,         quit,         {0} },
 
 	/* focus: column left/right, window up/down */
-	{ MODKEY,                       XK_h,         focuscol,    {.i = -1} },
-	{ MODKEY,                       XK_l,         focuscol,    {.i = +1} },
-	{ MODKEY,                       XK_j,         focuswin,    {.i = +1} },
-	{ MODKEY,                       XK_k,         focuswin,    {.i = -1} },
+	{ MODKEY,                       XK_h,         focuscol,     {.i = -1} },
+	{ MODKEY,                       XK_l,         focuscol,     {.i = +1} },
+	{ MODKEY,                       XK_j,         focuswin,     {.i = +1} },
+	{ MODKEY,                       XK_k,         focuswin,     {.i = -1} },
 
-	/* move: column left/right, window inside its column up/down */
-	{ MODKEY|ShiftMask,             XK_h,         movecol,     {.i = -1} },
-	{ MODKEY|ShiftMask,             XK_l,         movecol,     {.i = +1} },
-	{ MODKEY|ShiftMask,             XK_j,         movewin,     {.i = +1} },
-	{ MODKEY|ShiftMask,             XK_k,         movewin,     {.i = -1} },
+	/* move: column left/right, window inside its column up/dow n */
+	{ MODKEY|ShiftMask,             XK_h,         movecol,      {.i = -1} },
+	{ MODKEY|ShiftMask,             XK_l,         movecol,      {.i = +1} },
+	{ MODKEY|ShiftMask,             XK_j,         movewin,      {.i = +1} },
+	{ MODKEY|ShiftMask,             XK_k,         movewin,      {.i = -1} },
 
 	/* monitors: focus, move column, or move window */
-	{ MODKEY|Mod1Mask,              XK_h,         focusmon,    DIR(-1,  0) },
-	{ MODKEY|Mod1Mask,              XK_l,         focusmon,    DIR(+1,  0) },
-	{ MODKEY|Mod1Mask,              XK_j,         focusmon,    DIR( 0, +1) },
-	{ MODKEY|Mod1Mask,              XK_k,         focusmon,    DIR( 0, -1) },
-	{ MODKEY|Mod1Mask|ControlMask,  XK_h,         sendcolmon,  DIR(-1,  0) },
-	{ MODKEY|Mod1Mask|ControlMask,  XK_l,         sendcolmon,  DIR(+1,  0) },
-	{ MODKEY|Mod1Mask|ControlMask,  XK_j,         sendcolmon,  DIR( 0, +1) },
-	{ MODKEY|Mod1Mask|ControlMask,  XK_k,         sendcolmon,  DIR( 0, -1) },
-	{ MODKEY|Mod1Mask|ShiftMask,    XK_h,         sendwinmon,  DIR(-1,  0) },
-	{ MODKEY|Mod1Mask|ShiftMask,    XK_l,         sendwinmon,  DIR(+1,  0) },
-	{ MODKEY|Mod1Mask|ShiftMask,    XK_j,         sendwinmon,  DIR( 0, +1) },
-	{ MODKEY|Mod1Mask|ShiftMask,    XK_k,         sendwinmon,  DIR( 0, -1) },
+	{ MODKEY|Mod1Mask,              XK_h,         focusmon,     DIR(-1,  0) },
+	{ MODKEY|Mod1Mask,              XK_l,         focusmon,     DIR(+1,  0) },
+	{ MODKEY|Mod1Mask,              XK_j,         focusmon,     DIR( 0, +1) },
+	{ MODKEY|Mod1Mask,              XK_k,         focusmon,     DIR( 0, -1) },
+	{ MODKEY|Mod1Mask|ControlMask,  XK_h,         sendcolmon,   DIR(-1,  0) },
+	{ MODKEY|Mod1Mask|ControlMask,  XK_l,         sendcolmon,   DIR(+1,  0) },
+	{ MODKEY|Mod1Mask|ControlMask,  XK_j,         sendcolmon,   DIR( 0, +1) },
+	{ MODKEY|Mod1Mask|ControlMask,  XK_k,         sendcolmon,   DIR( 0, -1) },
+	{ MODKEY|Mod1Mask|ShiftMask,    XK_h,         sendwinmon,   DIR(-1,  0) },
+	{ MODKEY|Mod1Mask|ShiftMask,    XK_l,         sendwinmon,   DIR(+1,  0) },
+	{ MODKEY|Mod1Mask|ShiftMask,    XK_j,         sendwinmon,   DIR( 0, +1) },
+	{ MODKEY|Mod1Mask|ShiftMask,    XK_k,         sendwinmon,   DIR( 0, -1) },
 
 	/* workspaces: focus, move column, or move single window */
-	{ MODKEY,                       XK_n,         focusws,     {.i = +1} },
-	{ MODKEY,                       XK_p,         focusws,     {.i = -1} },
-	{ MODKEY|ControlMask,           XK_n,         stepcoltows, {.i = +1} },
-	{ MODKEY|ControlMask,           XK_p,         stepcoltows, {.i = -1} },
-	{ MODKEY|ShiftMask,             XK_n,         stepwintows, {.i = +1} },
-	{ MODKEY|ShiftMask,             XK_p,         stepwintows, {.i = -1} },
+	{ MODKEY,                       XK_n,         stepws,       {.i = +1} },
+	{ MODKEY,                       XK_p,         stepws,       {.i = -1} },
+	{ MODKEY|ControlMask,           XK_n,         stepcoltows,  {.i = +1} },
+	{ MODKEY|ControlMask,           XK_p,         stepcoltows,  {.i = -1} },
+	{ MODKEY|ShiftMask,             XK_n,         stepwintows,  {.i = +1} },
+	{ MODKEY|ShiftMask,             XK_p,         stepwintows,  {.i = -1} },
 
 	WSKEYS(XK_1, 0), WSKEYS(XK_2, 1), WSKEYS(XK_3, 2),
 	WSKEYS(XK_4, 3), WSKEYS(XK_5, 4), WSKEYS(XK_6, 5),
 	WSKEYS(XK_7, 6), WSKEYS(XK_8, 7), WSKEYS(XK_9, 8),
 
 	/* resize width/height */
-	{ MODKEY,                       XK_y,         resize,      DIR(-1,  0) },
-	{ MODKEY,                       XK_o,         resize,      DIR(+1,  0) },
-	{ MODKEY,                       XK_u,         resize,      DIR( 0, -1) },
-	{ MODKEY,                       XK_i,         resize,      DIR( 0, +1) },
+	{ MODKEY,                       XK_y,         resize,       DIR(-1,  0) },
+	{ MODKEY,                       XK_o,         resize,       DIR(+1,  0) },
+	{ MODKEY,                       XK_u,         resize,       DIR( 0, -1) },
+	{ MODKEY,                       XK_i,         resize,       DIR( 0, +1) },
 
 	/* column state and floating layer */
-	{ MODKEY,                       XK_space,     togglefloat, {0} },
-	{ MODKEY|ShiftMask,             XK_space,     togglelayer, {0} },
-	{ MODKEY,                       XK_e,         togglemax,   {0} },
-	{ MODKEY,                       XK_f,         togglefs,    {0} },
-	{ MODKEY,                       XK_Return,    centercol,   {0} },
+	{ MODKEY,                       XK_space,     togglefloat,  {0} },
+	{ MODKEY|ShiftMask,             XK_space,     togglelayer,  {0} },
+	{ MODKEY,                       XK_e,         togglemax,    {0} },
+	{ MODKEY,                       XK_f,         togglefs,     {0} },
+	{ MODKEY,                       XK_Return,    centercol,    {0} },
 
 	/* consume from the neighbouring column, or expel to that side */
-	{ MODKEY, XK_comma,  consume_or_expel_window, {.i = -1} },
-	{ MODKEY, XK_period, consume_or_expel_window, {.i = +1} },
+	{ MODKEY,                       XK_comma,     consumeexpel, {.i = -1} },
+	{ MODKEY,                       XK_period,    consumeexpel, {.i = +1} },
 };
 
 /* Window rules (dwm-style table). Rules are checked in order; later matching

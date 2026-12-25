@@ -33,24 +33,24 @@ The default configuration lives in `config.def.h`. The first build copies it to
 stay out of the repository; delete it to restore the defaults. There is no runtime
 configuration file or reload mechanism.
 
-| Option | Meaning |
-|---|---|
-| `MODKEY` | Modifier used as `Mod` (default `Mod4Mask`, Super) |
-| `GAP` | Edge and inter-column/inter-window gap |
-| `BORDER`, `FS_BORDER` | Normal and fullscreen window border width |
-| `COLW_PROP` | Initial column width as a share of the work area |
-| `MINCOLW` | Minimum column width |
-| `MINWIN` | Minimum height of a tiled window |
-| `FLOATW_PROP`, `FLOATH_PROP` | Initial floating-window size as shares of the work area |
-| `MINFLOAT` | Minimum outer size of a floating window |
-| `AUTOFLOAT_MAXW`, `AUTOFLOAT_MAXH` | Windows whose maximum size hints are below both bounds auto-float (as do windows with equal min/max size) |
-| `RESIZE_PROP` | Resize step as a share of the work area |
-| `MOVE_STEP` | Pixels a floating window moves per keypress |
-| `CROSS_EDGE` | Whether focus/move actions cross monitor and workspace edges |
-| `MOUSE_FLOAT`, `MOUSE_MOVE`, `MOUSE_RESIZE` | Buttons used with `Mod` for floating toggle, float drag, resize |
-| `colors` | X colour names for focused, normal, and urgent borders |
-| `xtermcmd`, `menucmd` | Programs launched by the default spawn bindings |
-| `keys` | Key bindings: `{ modifiers, keysym, func, arg, norepeat }` |
+| Option                                      | Meaning                                                                                                     |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `MODKEY`                                    | Modifier used as `Mod` (default `Mod4Mask`, Super)                                                          |
+| `GAP`                                       | Edge and inter-column/inter-window gap                                                                      |
+| `BORDER`, `FS_BORDER`                       | Normal and fullscreen window border width                                                                   |
+| `COLW_PROP`                                 | Initial column width as a share of the work area                                                            |
+| `MINCOLW`                                   | Minimum column width                                                                                        |
+| `MINWIN`                                    | Minimum height of a tiled window                                                                            |
+| `FLOATW_PROP`, `FLOATH_PROP`                | Initial floating-window size as shares of the work area                                                     |
+| `MINFLOAT`                                  | Minimum outer size of a floating window                                                                     |
+| `AUTOFLOAT_MAXW`, `AUTOFLOAT_MAXH`          | Windows whose maximum size hints are below both bounds auto-float (as do windows with equal min/max height) |
+| `RESIZE_PROP`                               | Resize step as a share of the work area                                                                     |
+| `MOVE_STEP`                                 | Pixels a floating window moves per keypress                                                                 |
+| `CROSS_EDGE`                                | Whether focus/move actions cross monitor and workspace edges                                                |
+| `MOUSE_FLOAT`, `MOUSE_MOVE`, `MOUSE_RESIZE` | Buttons used with `Mod` for floating toggle, float drag, resize                                             |
+| `colors`                                    | X colour names for focused, normal, and urgent borders                                                      |
+| `xtermcmd`, `menucmd`                       | Programs launched by the default spawn bindings                                                             |
+| `keys`                                      | Key bindings: `{ modifiers, keysym, func, arg, norepeat }`                                                  |
 
 Clients that request attention with `XUrgencyHint` are marked with the urgent border colour
 until focused. A denied `_NET_ACTIVE_WINDOW` request also marks its client urgent.
@@ -93,40 +93,49 @@ size/border rules and compositor-only niri properties are not implemented.
 
 `Mod` below means the configured `MODKEY` (Super/Mod4 by default).
 
-| Keys | Action |
-|---|---|
-| `Mod+Shift+Return`, `Mod+d` | Launch `xterm`, `bemenu-run` |
-| `Mod+Shift+c`, `Mod+Shift+q` | Close focused window, quit |
-| `Mod+h/l`, `Mod+j/k` | Focus column left/right, focus window down/up |
-| `Mod+Shift+h/l`, `Mod+Shift+j/k` | Move column left/right, move window down/up |
-| `Mod+Alt+h/j/k/l` | Focus monitor |
-| `Mod+Alt+Ctrl+h/j/k/l` | Move focused column to monitor |
-| `Mod+Alt+Shift+h/j/k/l` | Move focused window (including a float) to monitor |
-| `Mod+n/p` | Focus workspace down/up |
-| `Mod+Ctrl+n/p` | Move focused column to the adjacent workspace |
-| `Mod+Shift+n/p` | Move focused window (including a float) to the adjacent workspace |
-| `Mod+1..9` | Switch to workspace |
-| `Mod+Ctrl+1..9` | Send focused column to workspace |
-| `Mod+Shift+1..9` | Send focused window (including a float) to workspace |
-| `Mod+y/o`, `Mod+u/i` | Narrow/widen focused column, shorten/tall focused window |
-| `Mod+space`, `Mod+Shift+space` | Toggle floating, switch tiling/floating layer |
-| `Mod+e`, `Mod+f`, `Mod+Return` | Maximize focused column, fullscreen, center column/float |
-| `Mod+,`, `Mod+.` | Consume-or-expel window left/right: merge a lone window into that side, or expel a stacked window into a new column there |
+| Keys                             | Action                                                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `Mod+Shift+Return`, `Mod+d`      | Launch `xterm`, `bemenu-run`                                                                                              |
+| `Mod+Shift+c`, `Mod+Shift+q`     | Close focused window, quit                                                                                                |
+| `Mod+h/l`, `Mod+j/k`             | Focus column left/right, focus window down/up                                                                             |
+| `Mod+Shift+h/l`, `Mod+Shift+j/k` | Move column left/right, move window down/up                                                                               |
+| `Mod+Alt+h/j/k/l`                | Focus monitor                                                                                                             |
+| `Mod+Alt+Ctrl+h/j/k/l`           | Move focused column to monitor                                                                                            |
+| `Mod+Alt+Shift+h/j/k/l`          | Move focused window (including a float) to monitor                                                                        |
+| `Mod+n/p`                        | Focus workspace down/up                                                                                                   |
+| `Mod+Ctrl+n/p`                   | Move focused column to the adjacent workspace                                                                             |
+| `Mod+Shift+n/p`                  | Move focused window (including a float) to the adjacent workspace                                                         |
+| `Mod+1..9`                       | Switch to workspace                                                                                                       |
+| `Mod+Ctrl+1..9`                  | Send focused column to workspace                                                                                          |
+| `Mod+Shift+1..9`                 | Send focused window (including a float) to workspace                                                                      |
+| `Mod+y/o`, `Mod+u/i`             | Narrow/widen focused column, shorten/tall focused window                                                                  |
+| `Mod+space`, `Mod+Shift+space`   | Toggle floating, switch tiling/floating layer                                                                             |
+| `Mod+e`, `Mod+f`, `Mod+Return`   | Maximize focused column, fullscreen, center column/float                                                                  |
+| `Mod+,`, `Mod+.`                 | Consume-or-expel window left/right: merge a lone window into that side, or expel a stacked window into a new column there |
 
 Mouse: clicking a window focuses it; with `Mod` held, `MOUSE_FLOAT` toggles floating,
 `MOUSE_MOVE` drags a floating window, and `MOUSE_RESIZE` resizes a column/window or float edge.
 
 `CROSS_EDGE` defaults to 1, so focus and move actions continue into adjacent monitors or
 workspaces at the corresponding edge. Resize increments default to 10% of the work area.
-With a float focused, resize keys change its size and `Mod+Shift+h/j/k/l` move it.
+Column widths stay within the width hints of the windows in the column, and resizing a
+tiled window's height stops at its height hints. With a float focused, resize keys change
+its size and `Mod+Shift+h/j/k/l` move it; `Mod+j/k` moves between floats on the floating
+layer without crossing workspaces. Toggling maximize on a fullscreen column takes effect
+when it leaves fullscreen.
 
 ### Workspaces and columns
 
 New tiled windows are inserted to the right of the focused column. Dialogs, utilities,
-transients on a non-empty workspace, and windows with small or fixed maximum size hints float
+transients, windows with small maximum size hints, and fixed-height windows float
 instead. A workspace always keeps an empty tail workspace at the bottom; workspace number
 keys clamp to the last existing workspace (the empty tail) and do not synthesize empty
 workspaces between the first and target.
+
+Toggling a tiled window to floating keeps its current size and places it 50 pixels down and
+right of its tile, clamped to the work area; toggling a float back to tiled gives it a
+column fixed to the float's width. A floating transient stays above its parent when the
+parent is raised.
 
 An emptied source workspace is pruned, so workspaces stay packed from the top and number keys
 do not land on leftover blanks. `Mod+Ctrl+n/p` moves the focused column to the adjacent
@@ -170,6 +179,7 @@ vswm handles `_NET_ACTIVE_WINDOW`, `_NET_CLOSE_WINDOW`, `_NET_CURRENT_DESKTOP`, 
 fullscreen requests through `_NET_WM_STATE`. Window types `DOCK`, `DESKTOP`, `DIALOG`, and
 `UTILITY` are recognised. Other `_NET_WM_STATE` atoms set by clients are preserved, but
 fullscreen is the only state vswm adds or removes.
+
 
 ## Limitations
 

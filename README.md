@@ -185,9 +185,15 @@ vswm handles `_NET_ACTIVE_WINDOW`, `_NET_CLOSE_WINDOW`, `_NET_CURRENT_DESKTOP`, 
 fullscreen / maximized (`_NET_WM_STATE_MAXIMIZED_VER` and `_NET_WM_STATE_MAXIMIZED_HOR`)
 requests through `_NET_WM_STATE`. Window types `DOCK`, `DESKTOP`, `DIALOG`, and `UTILITY` are
 recognised. Other `_NET_WM_STATE` atoms set by clients are preserved, but fullscreen and
-maximized are the only states vswm adds or removes. A maximized request on a floating window
-tiled it and returns it to floating on unmaximize; a maximized request on a window sharing a
-column gives it a column of its own, and unmaximizing keeps it there.
+maximized are the only states vswm adds or removes. A maximize-to-edges request on a floating
+window tiles and maximizes it and returns it to floating on unmaximize; `Mod+e`
+(`is_full_width`) is a column property instead and never floats a window back. As in niri, a
+single per-window `restore_to_floating` flag tracks this across mode changes: maximizing from
+floating, then entering fullscreen, unfullscreening (returns to maximized) and unmaximizing
+ends floating again; unmaximizing *while* fullscreen only clears the maximized flag, and the
+later unfullscreen returns the window to floating. A maximized or fullscreen request on a
+window sharing a column gives it a column of its own, and unfullscreening/unmaximizing keeps
+it in that column unless it returns to floating via `restore_to_floating`.
 
 ## Limitations
 

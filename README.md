@@ -14,11 +14,10 @@ make
 make install                 # PREFIX defaults to /usr/local; DESTDIR is honoured
 ```
 
-Optional debug build and static check:
+Optional debug build:
 
 ```sh
 make DEBUG=1                 # state dumps (VSWM_DUMP=1), -Wshadow/-Wundef, ASan/UBSan
-make check                   # strict compile check (-Werror)
 ```
 
 Start `vswm` from your X session in place of the existing window manager, for example:

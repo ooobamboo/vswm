@@ -111,6 +111,7 @@ typedef struct Client {
 	int fsexpelled;		/* moved out of a shared column by fullscreen */
 	Window fsanchorwin;	/* a window in the column fullscreen was expelled from */
 	int fx, fy, fw, fh;	/* logical float box (outer, may hang off monitor) */
+	double fposx, fposy;	/* float position as a fraction of the work area */
 	int minw, minh, maxw, maxh;
 	int hasfloatpos, floatrel, floatx, floaty;
 	/* placed client geometry (root-relative outer) */
@@ -145,6 +146,7 @@ typedef struct Workspace {
 	SavedView temp;		/* newly opened column view */
 	int n, sel, selwin;	/* column count, focused column, focused window in it */
 	int scroll, layer;	/* horizontal view offset, 0 = tiling, 1 = floats */
+	int cap;		/* allocated column slots */
 } Workspace;
 
 typedef struct Monitor {
@@ -713,7 +715,8 @@ updatefsstate(Client *c)
 	for (i = 0; i < (int)len; i++) {
 		if (old[i] == full) {
 			found = 1;
-			continue;
+			if (!c->fullscreen)
+				continue;
 		}
 		out[outlen++] = old[i];
 	}
@@ -847,15 +850,18 @@ static void
 colunlink(Column *col, Client *c)
 {
 	Client **p;
-	int was = colindex(col, c), n;
+	int was = -1, n = 0;
 
-	for (p = &col->c; *p && *p != c; p = &(*p)->next)
-		;
-	if (*p) {
-		*p = c->next;
-		c->next = NULL;
+	for (p = &col->c; *p; ) {
+		if (*p == c) {
+			was = n;
+			*p = c->next;
+			c->next = NULL;
+		} else {
+			p = &(*p)->next;
+			n++;
+		}
 	}
-	n = colcount(col);
 	if (was < 0 || !n)
 		col->selwin = 0;
 	else if (was < col->selwin)
@@ -917,49 +923,60 @@ floatmovetohead(Workspace *ws, Client *c)
 static void
 floatraisedescendants(Workspace *ws, Client *parent)
 {
-	Client **list, **desc, *c, *pos, **p;
-	int i, j, n = 0, nd = 0, pidx = -1;
+	Client *listbuf[64], *descbuf[64], **list = listbuf, **desc = descbuf;
+	char flagbuf[64], *flag = flagbuf;
+	Client *c, **p;
+	int i, j, n = 0, nd = 0, pidx = -1, changed;
 
 	if (!parent)
 		return;
 	for (c = ws->floats; c; c = c->next)
 		n++;
-	if (n < 2 || !(list = calloc((size_t)n, sizeof *list)))
+	if (n < 2)
 		return;
+	if (n > (int)LEN(listbuf)) {
+		if (!(list = malloc((size_t)n * sizeof *list)))
+			die("out of memory");
+		if (!(desc = malloc((size_t)n * sizeof *desc)) ||
+		    !(flag = malloc((size_t)n)))
+			die("out of memory");
+	}
 	for (c = ws->floats, i = 0; c; c = c->next, i++) {
 		list[i] = c;
 		if (c == parent)
 			pidx = i;
 	}
-	if (pidx < 0 || pidx == n - 1) {
-		free(list);
-		return;
-	}
-	if (!(desc = calloc((size_t)n, sizeof *desc))) {
-		free(list);
-		return;
-	}
-	/* Collect back-to-front like niri, so a grandchild sees its parent. */
-	for (i = n - 1; i > pidx; i--) {
-		Client *d = list[i];
+	if (pidx < 0)
+		goto done;
+	/* Mark every descendant anywhere in the stack: an intermediate child may
+	 * already be above parent while its own child is still below. */
+	memset(flag, 0, (size_t)n);
+	do {
+		changed = 0;
+		for (i = 0; i < n; i++) {
+			Client *d = list[i];
 
-		if (d->trans == None)
-			continue;
-		if (d->trans == parent->win) {
-			desc[nd++] = d;
-			continue;
-		}
-		for (j = 0; j < nd; j++)
-			if (d->trans == desc[j]->win) {
-				desc[nd++] = d;
-				break;
+			if (flag[i] || d == parent || d->trans == None)
+				continue;
+			if (d->trans == parent->win) {
+				flag[i] = 1;
+				changed = 1;
+				continue;
 			}
-	}
-	free(list);
-	if (!nd) {
-		free(desc);
-		return;
-	}
+			for (j = 0; j < n; j++)
+				if (flag[j] && d->trans == list[j]->win) {
+					flag[i] = 1;
+					changed = 1;
+					break;
+				}
+		}
+	} while (changed);
+	/* Collect the descendants still below parent, back-to-front. */
+	for (i = n - 1; i > pidx; i--)
+		if (flag[i])
+			desc[nd++] = list[i];
+	if (!nd)
+		goto done;
 	for (j = nd - 1; j >= 0; j--) {
 		for (p = &ws->floats; *p && *p != desc[j]; p = &(*p)->next)
 			;
@@ -968,13 +985,22 @@ floatraisedescendants(Workspace *ws, Client *parent)
 			desc[j]->next = NULL;
 		}
 	}
-	pos = parent;
+	/* Insert them just above parent, preserving front-to-back order. */
 	for (j = nd - 1; j >= 0; j--) {
-		desc[j]->next = pos->next;
-		pos->next = desc[j];
-		pos = desc[j];
+		for (p = &ws->floats; *p && *p != parent; p = &(*p)->next)
+			;
+		if (*p) {
+			desc[j]->next = *p;
+			*p = desc[j];
+		}
 	}
-	free(desc);
+done:
+	if (list != listbuf)
+		free(list);
+	if (desc != descbuf)
+		free(desc);
+	if (flag != flagbuf)
+		free(flag);
 }
 
 /* Insert a floating tile directly above its floating parent in stacking. */
@@ -995,8 +1021,15 @@ floatabove(Workspace *ws, Client *c, Client *parent, int focus)
 static Column *
 wsinscol(Workspace *ws, int at)
 {
-	if (!(ws->col = realloc(ws->col, (size_t)(ws->n + 1) * sizeof *ws->col)))
-		die("out of memory");
+	if (ws->n == ws->cap) {
+		int cap = ws->cap ? ws->cap * 2 : 4;
+		Column *col = realloc(ws->col, (size_t)cap * sizeof *col);
+
+		if (!col)
+			die("out of memory");
+		ws->col = col;
+		ws->cap = cap;
+	}
 	at = CLAMP(at, 0, ws->n);
 	memmove(&ws->col[at + 1], &ws->col[at], (size_t)(ws->n - at) * sizeof *ws->col);
 	memset(&ws->col[at], 0, sizeof ws->col[at]);
@@ -1066,6 +1099,22 @@ coladd(Workspace *ws, Client *c, int at)
 	ws->sel = CLAMP(at, 0, ws->n - 1);
 	ws->selwin = 0;
 	ws->layer = 0;
+}
+
+static void
+copycolgeom(Column *dst, const Column *src)
+{
+	dst->prop = src->prop;
+	dst->saved = src->saved;
+	dst->fixedw = src->fixedw;
+	dst->savedfixed = src->savedfixed;
+	dst->maximized = src->maximized;
+}
+
+static int
+insertafter(Workspace *ws)
+{
+	return ws->n ? CLAMP(ws->sel, 0, ws->n - 1) + 1 : 0;
 }
 
 static void
@@ -1490,9 +1539,14 @@ raisefloats(Monitor *m)
 		die("out of memory");
 	for (c = ws->floats, i = 0; c; c = c->next, i++)
 		stack[i] = c->frame;
-	/* Raise back-to-front so ws->floats[0] ends up topmost. */
-	for (i = n - 1; i >= 0; i--)
-		XRaiseWindow(dpy, stack[i]);
+	/* ws->floats is top-to-bottom; XRestackWindows takes the same order, but
+	 * only restacks floats relative to each other (and does nothing for n == 1).
+	 * Raise the topmost float first so the whole group stays above tiling
+	 * windows mapped later on this monitor. */
+	if (n) {
+		XRaiseWindow(dpy, stack[0]);
+		XRestackWindows(dpy, stack, n);
+	}
 	if (stack != buf)
 		free(stack);
 	if (sel && sel->mon == m && sel->fullscreen)
@@ -1514,11 +1568,10 @@ floatdimension(int size, int minhint, int maxhint, int avail)
 static int
 floatposition(int pos, int size, int areapos, int areasize)
 {
-	int keep;
+	int keep = onscreenmin(size);
 
-	if (size >= areasize)
-		return areapos;
-	keep = onscreenmin(size);
+	/* niri recompute_logical_pos: windows larger than the work area can still
+	 * be moved as long as the minimum visible part stays on screen. */
 	return CLAMP(pos, areapos + keep - size, areapos + areasize - keep);
 }
 
@@ -1532,11 +1585,44 @@ alignpos(int base, int area, int size, int off, int align)
 	return base + (area - size) / 2 + off;
 }
 
+/* niri stores floating positions as a fraction of the work area. */
+static void
+floatsavepos(Client *c, Monitor *m, int x, int y)
+{
+	if (!m || m->w <= 0 || m->h <= 0)
+		return;
+	c->fposx = (double)(x - m->x) / m->w;
+	c->fposy = (double)(y - m->y) / m->h;
+}
+
+static void
+floatrecompute(Client *c, int w, int h)
+{
+	Monitor *m = c->mon;
+	int x, y;
+
+	if (!m || m->w <= 0 || m->h <= 0)
+		return;
+	x = m->x + roundi(c->fposx * m->w);
+	y = m->y + roundi(c->fposy * m->h);
+	c->fx = floatposition(x, w, m->x, m->w);
+	c->fy = floatposition(y, h, m->y, m->h);
+}
+
 static void
 centerfloat(Client *c, Monitor *m)
 {
 	c->fx = m->x + (m->w - c->fw) / 2;
 	c->fy = m->y + (m->h - c->fh) / 2;
+	floatsavepos(c, m, c->fx, c->fy);
+}
+
+static void
+clampfloatbox(Client *c, Monitor *m, int w, int h)
+{
+	c->fx = MAX(MIN(c->fx, m->x + m->w - w), m->x);
+	c->fy = MAX(MIN(c->fy, m->y + m->h - h), m->y);
+	floatsavepos(c, m, c->fx, c->fy);
 }
 
 /* Center a floating window over its transient parent, clamped to the work area
@@ -1544,7 +1630,7 @@ centerfloat(Client *c, Monitor *m)
 static void
 centerfloatover(Client *c, Monitor *m, Client *parent)
 {
-	int pw, ph, w, h, x, y;
+	int pw, ph, w, h;
 
 	if (!parent || parent->cw <= 0 || parent->ch <= 0) {
 		centerfloat(c, m);
@@ -1554,14 +1640,9 @@ centerfloatover(Client *c, Monitor *m, Client *parent)
 	ph = borderoutset(parent->ch, parent->bw);
 	w = floatdimension(c->fw, c->minw, c->maxw, m->w);
 	h = floatdimension(c->fh, c->minh, c->maxh, m->h);
-	x = parent->cx + (pw - w) / 2;
-	y = parent->cy + (ph - h) / 2;
-	x = MIN(x, m->x + m->w - w);
-	y = MIN(y, m->y + m->h - h);
-	x = MAX(x, m->x);
-	y = MAX(y, m->y);
-	c->fx = x;
-	c->fy = y;
+	c->fx = parent->cx + (pw - w) / 2;
+	c->fy = parent->cy + (ph - h) / 2;
+	clampfloatbox(c, m, w, h);
 }
 
 static void
@@ -1572,8 +1653,8 @@ applyfloatpos(Client *c, Monitor *m)
 	int x = alignpos(m->x, m->w, c->fw, c->floatx, floatanchors[rel].hx);
 	int y = alignpos(m->y, m->h, c->fh, c->floaty, floatanchors[rel].hy);
 
-	c->fx = floatposition(x, c->fw, m->x, m->w);
-	c->fy = floatposition(y, c->fh, m->y, m->h);
+	floatsavepos(c, m, x, y);
+	floatrecompute(c, c->fw, c->fh);
 }
 
 static void
@@ -1618,8 +1699,7 @@ arrange(Monitor *m)
 		}
 		w = floatdimension(c->fw, c->minw, c->maxw, m->w);
 		h = floatdimension(c->fh, c->minh, c->maxh, m->h);
-		c->fx = floatposition(c->fx, w, m->x, m->w);
-		c->fy = floatposition(c->fy, h, m->y, m->h);
+		floatrecompute(c, w, h);
 		place(c, c->fx, c->fy, w, h, BORDER);
 	}
 }
@@ -2356,7 +2436,7 @@ focusclient(Client *c)
 static int
 shouldfloat(Client *c, Workspace *ws, int fullscreen)
 {
-	Window w = c->win, trans = None;
+	Window w = c->win;
 	unsigned char *data = NULL;
 	unsigned long n = 0, i;
 	int istype = 0;
@@ -2364,7 +2444,7 @@ shouldfloat(Client *c, Workspace *ws, int fullscreen)
 	(void)ws;
 	if (fullscreen)
 		return 0;
-	if (XGetTransientForHint(dpy, w, &trans) && trans != None && trans != w)
+	if (c->trans != None)
 		return 1;
 	if (getprop(w, netatoms[NET_WM_WINDOW_TYPE], XA_ATOM, 32, &data, &n) == 32)
 		for (i = 0; i < n && !istype; i++)
@@ -2468,6 +2548,81 @@ rulesizedim(RuleSize s, int area, int fallback)
 }
 
 static void
+resolvetarget(Client *c, ResolvedRules *rr, Monitor **mp, int *wsip,
+              Client **parentp, int *nexttop, int *pcolidxp, int *pisfloatp)
+{
+	Monitor *m = selmon ? selmon : &mons[0];
+	Client *parent = NULL;
+	Window trans = None;
+	int wsi = -1, pws = -1, pcolidx = 0, pisfloat = 0, nextto = 0;
+	int explicit = 0;
+
+	if (!XGetTransientForHint(dpy, c->win, &trans) || trans == None || trans == c->win)
+		trans = None;
+	c->trans = trans;
+	if (trans != None)
+		parent = wintoclient(trans);
+	if (parent && parent->mon)
+		pws = wsfind(parent->mon, parent, &pcolidx, NULL, &pisfloat);
+
+	/* niri send_initial_configure: an explicit open-on-workspace/output rule
+	 * chooses the output; otherwise a transient follows its parent. */
+	if (rr->openmon >= 1 && rr->openmon <= nmons) {
+		m = &mons[rr->openmon - 1];
+		explicit = 1;
+	}
+	if (rr->openws >= 1 && rr->openws <= m->nws) {
+		wsi = rr->openws - 1;
+		explicit = 1;
+	} else {
+		wsi = m->curws;
+	}
+	if (parent && parent->mon && pws >= 0) {
+		if (!explicit) {
+			m = parent->mon;
+			wsi = pws;
+		} else if (parent->mon == m) {
+			/* niri only drops the parent when the configured output differs;
+			 * on the same output AddWindowTarget::NextTo wins over the rule. */
+			wsi = pws;
+		}
+	}
+	if (parent && parent->mon == m && pws == wsi)
+		nextto = 1;
+	*mp = m;
+	*wsip = wsi;
+	*parentp = parent;
+	*nexttop = nextto;
+	if (pcolidxp)
+		*pcolidxp = pcolidx;
+	if (pisfloatp)
+		*pisfloatp = pisfloat;
+}
+
+static void
+placeopenedfloat(Client *c, Monitor *m, Workspace *ws, Client *parent,
+                 int nextto, int pisfloat, int focus)
+{
+	if (nextto && parent && pisfloat)
+		floatabove(ws, c, parent, focus);
+	else
+		floatattach(ws, c, focus);
+	if (focus || !ws->n)
+		ws->layer = 1;
+	if (nextto && parent) {
+		fitfloathints(c);
+		if (c->hasfloatpos)
+			applyfloatpos(c, m);
+		else
+			centerfloatover(c, m, parent);
+	} else {
+		placefloatinit(c, m);
+	}
+	/* niri add_tile_at: raise any already-existing children of the new tile. */
+	floatraisedescendants(ws, c);
+}
+
+static void
 manage(Window w, XWindowAttributes *attrs)
 {
 	Monitor *m = selmon ? selmon : &mons[0];
@@ -2480,7 +2635,6 @@ manage(Window w, XWindowAttributes *attrs)
 	 * extents beyond it; tools like slop add border_width and extents separately. */
 	long extents[4] = { 0, 0, 0, 0 }, wmstate[2] = { 1, None };
 	Client *c, **tail, *parent = NULL, *oldwact;
-	Window trans = None;
 	int wsi = -1, focus, wasactive, isfloat, at, oldsel, oldwin, oldlayer, oldn, hasfs;
 	int pcolidx = 0, pisfloat = 0, nextto = 0;
 
@@ -2517,30 +2671,12 @@ manage(Window w, XWindowAttributes *attrs)
 	c->fullscreen = hasfs;
 	if (rr.openfullscreen != RuleUnset)
 		c->fullscreen = (rr.openfullscreen == RuleOn);
-	if (hasfs)
+	if (hasfs || c->fullscreen)
 		updatefsstate(c);
 
-	/* Target workspace: explicit rules first; with neither openws nor openmon,
-	 * follow a transient parent like niri's AddWindowTarget::NextTo. */
-	trans = None;
-	if (!XGetTransientForHint(dpy, w, &trans) || trans == None || trans == w)
-		trans = None;
-	c->trans = trans;
-	if (trans != None)
-		parent = wintoclient(trans);
-	if (parent && parent->mon && rr.openws == 0 && rr.openmon == 0) {
-		wsi = wsfind(parent->mon, parent, NULL, NULL, NULL);
-		if (wsi >= 0)
-			m = parent->mon;
-	}
-	if (wsi < 0) {
-		if (rr.openmon >= 1 && rr.openmon <= nmons)
-			m = &mons[rr.openmon - 1];
-		wsi = (rr.openws >= 1 && rr.openws <= m->nws) ? rr.openws - 1 : m->curws;
-	}
-	if (parent && parent->mon == m &&
-	    wsfind(m, parent, &pcolidx, NULL, &pisfloat) == wsi)
-		nextto = 1;
+	/* Target workspace: a transient follows its parent when no rule output
+	 * differs, like niri's AddWindowTarget::NextTo. */
+	resolvetarget(c, &rr, &m, &wsi, &parent, &nextto, &pcolidx, &pisfloat);
 
 	ws = &m->ws[wsi];
 	c->mon = m;
@@ -2566,40 +2702,24 @@ manage(Window w, XWindowAttributes *attrs)
 		/* Smart: don't steal focus from a fullscreen active column. */
 		focus = !(ac && ac->fullscreen);
 	}
-	isfloat = rr.openfloating != RuleUnset
-		? (rr.openfloating == RuleOn) : shouldfloat(c, ws, c->fullscreen);
+	/* niri Workspace::add_tile only opens a window floating when its pending
+	 * sizing mode is normal; a fullscreen request (or open-fullscreen rule)
+	 * wins over open-floating and goes into the scrolling layout. */
+	isfloat = !c->fullscreen && (rr.openfloating != RuleUnset
+		? (rr.openfloating == RuleOn) : shouldfloat(c, ws, c->fullscreen));
 
 	if (isfloat) {
 		c->heightweight = 1.0;
 		c->fw = rulesizedim(rr.defaultcolw, m->w, borderoutset(attrs->width, BORDER));
 		c->fh = rulesizedim(rr.defaultwinh, m->h, borderoutset(attrs->height, BORDER));
-		if (nextto && parent) {
-			if (pisfloat)
-				floatabove(ws, c, parent, focus);
-			else
-				floatattach(ws, c, focus);
-			if (focus || !ws->n)
-				ws->layer = 1;
-			fitfloathints(c);
-			if (c->hasfloatpos)
-				applyfloatpos(c, m);
-			else
-				centerfloatover(c, m, parent);
-		} else {
-			floatattach(ws, c, focus);
-			if (focus || !ws->n)
-				ws->layer = 1;
-			placefloatinit(c, m);
-		}
-		/* niri add_tile_at: raise any already-existing children of the new tile. */
-		floatraisedescendants(ws, c);
+		placeopenedfloat(c, m, ws, parent, nextto, pisfloat, focus);
 	} else {
 		/* niri add_column(None): after target's active column; NextTo with a
 		 * tiled parent: immediately right of the parent's column. */
 		if (nextto && parent && !pisfloat)
 			at = CLAMP(pcolidx + 1, 0, ws->n);
 		else
-			at = ws->n ? CLAMP(oldsel + 1, 0, ws->n) : 0;
+			at = insertafter(ws);
 		if (focus) {
 			clearview(&ws->view);
 			/* niri prev_offset for activate_prev_column_on_removal */
@@ -2737,7 +2857,6 @@ unmanage(Client *c, int destroyed)
 		/* niri remove_window: prune emptied non-current, non-tail workspaces
 		 * even when the window closes on a background workspace. */
 		wsprune(m, wsi);
-		publishdesktops();
 	}
 	free(c);
 	if (shuttingdown)
@@ -2745,8 +2864,11 @@ unmanage(Client *c, int destroyed)
 	publishclients();
 	if (m == selmon || wassel)
 		relayout(m);
-	else
+	else {
 		rearrange(m);
+		if (wsi >= 0)
+			publishdesktops();
+	}
 }
 
 static void
@@ -2821,14 +2943,7 @@ setfloatstate(Client *c, int dorefresh)
 			c->fh = borderoutset(c->ch, c->bw);
 			c->fx = c->cx + 50;
 			c->fy = c->cy + 50;
-			if (c->fx > m->x + m->w - c->fw)
-				c->fx = m->x + m->w - c->fw;
-			if (c->fy > m->y + m->h - c->fh)
-				c->fy = m->y + m->h - c->fh;
-			if (c->fx < m->x)
-				c->fx = m->x;
-			if (c->fy < m->y)
-				c->fy = m->y;
+			clampfloatbox(c, m, c->fw, c->fh);
 		}
 		wsunlink(ws, colidx, c);
 		floatattach(ws, c, 1);
@@ -2840,11 +2955,13 @@ setfloatstate(Client *c, int dorefresh)
 			saveview(&ws->temp, c, ws->scroll, ws->selwin);
 		else
 			clearview(&ws->temp);
-		coladd(ws, c, ws->n ? ws->sel + 1 : 0);
+		coladd(ws, c, insertafter(ws));
 		/* niri FloatingSpace::remove_tile: the new column is fixed to the
-		 * floating window's outer width. */
+		 * floating window's outer width and starts at automatic height. */
 		if (fw > 0)
 			ws->col[ws->sel].fixedw = fw;
+		c->fixedh = 0;
+		c->heightweight = 1.0;
 	}
 	if (dorefresh)
 		refresh(m);
@@ -2974,14 +3091,13 @@ setfullscreen(Client *c, int on)
 			}
 		}
 		if (m == oldselmon && wsi == m->curws)
-			relayout(m);
+			refresh(m);
 		else {
 			if (wsi == m->curws)
 				rearrange(m);
 			else
 				fitscroll(ws, m);
 			setborder(c);
-			publishdesktops();
 		}
 		return;
 	}
@@ -3012,7 +3128,6 @@ setfullscreen(Client *c, int on)
 	setborder(c);
 	if (sel)
 		setborder(sel);
-	publishdesktops();
 }
 
 /* ---- height calculation & actions ------------------------------------ */
@@ -3102,7 +3217,7 @@ transfercol(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
 	wsdelcol(srcws, srcws->sel);
 	clearviews(srcws);
 	/* niri add_column(None, ...): insert right after target's active column */
-	at = dstws->n ? CLAMP(dstws->sel, 0, dstws->n - 1) + 1 : 0;
+	at = insertafter(dstws);
 	dstcol = wsinscol(dstws, at);
 	*dstcol = col;
 	for (c = dstcol->c; c; c = c->next) {
@@ -3131,11 +3246,10 @@ transferwin(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
 	if (srcws->ffocus && (srcws->layer || !srcws->n)) {
 		c = srcws->ffocus;
 		floatdetach(srcws, c);
-		if (c->mon && c->mon != dstmon) {
-			c->fx += dstmon->x - c->mon->x;
-			c->fy += dstmon->y - c->mon->y;
-		}
 		c->mon = dstmon;
+		/* niri keeps the floating position fraction of the work area, so a
+		 * move to another output re-places it proportionally. */
+		floatrecompute(c, c->fw, c->fh);
 		floatattach(dstws, c, 1);
 		clearviews(dstws);
 		return 1;
@@ -3147,11 +3261,30 @@ transferwin(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
 		return 0;
 	if (c->fullscreen)
 		return transfercol(srcws, dstmon, dstws);
-	wsunlink(srcws, srcws->sel, c);
-	clearviews(srcws);
-	c->mon = dstmon;
-	at = dstws->n ? CLAMP(dstws->sel, 0, dstws->n - 1) + 1 : 0;
-	coladd(dstws, c, at);
+	{
+		/* niri move_to_workspace: the new column inherits RemovedTile.width
+		 * and is_full_width, while its height starts automatic. */
+		double wprop = col->maximized ? col->saved : col->prop;
+		int wfixed = col->maximized ? col->savedfixed : col->fixedw;
+		int wasmax = col->maximized;
+		Column *ncol;
+
+		wsunlink(srcws, srcws->sel, c);
+		clearviews(srcws);
+		c->mon = dstmon;
+		at = insertafter(dstws);
+		coladd(dstws, c, at);
+		ncol = &dstws->col[dstws->sel];
+		ncol->prop = wprop > 0 ? wprop : COLW_PROP;
+		ncol->fixedw = wfixed;
+		ncol->saved = 0;
+		ncol->savedfixed = 0;
+		ncol->maximized = 0;
+		if (wasmax)
+			setcolmax(ncol, 1);
+		c->fixedh = 0;
+		c->heightweight = 1.0;
+	}
 	clearviews(dstws);
 	return 1;
 }
@@ -3361,6 +3494,7 @@ movecol(const Arg *a)
 		return;
 	if (sel && sel->floating) {
 		sel->fx += dir * MOVE_STEP;
+		floatsavepos(sel, sel->mon, sel->fx, sel->fy);
 		arrange(m);
 		return;
 	}
@@ -3393,6 +3527,7 @@ movewin(const Arg *a)
 		return;
 	if (sel && sel->floating) {
 		sel->fy += dir * MOVE_STEP;
+		floatsavepos(sel, sel->mon, sel->fx, sel->fy);
 		arrange(sel->mon);
 		return;
 	}
@@ -3445,9 +3580,7 @@ consumeexpel(const Arg *a)
 	if (colcount(col) > 1) {
 		/* multi-window column: expel the focused window into its own column
 		 * keeping column width / full-width state like niri RemovedTile. */
-		double prop = col->prop, saved = col->saved;
-		int fixedw = col->fixedw, maximized = col->maximized, savedfixed = col->savedfixed;
-		Column *ncol;
+		Column src = *col, *ncol;
 
 		dst = dir < 0 ? ci : ci + 1;
 		clearviews(ws);
@@ -3456,13 +3589,9 @@ consumeexpel(const Arg *a)
 		colrem(col, c);
 		c->fixedh = 0;
 		c->heightweight = 1.0;
-		colinsert(ws, c, dst, prop);
+		colinsert(ws, c, dst, src.prop);
 		ncol = &ws->col[dst];
-		ncol->prop = prop;
-		ncol->fixedw = fixedw;
-		ncol->maximized = maximized;
-		ncol->saved = saved;
-		ncol->savedfixed = savedfixed;
+		copycolgeom(ncol, &src);
 		ws->sel = dst;
 		ws->selwin = 0;
 	} else {
@@ -3512,28 +3641,43 @@ resize(const Arg *a)
 		arrange(m);
 		return;
 	}
-	if (c->fullscreen)
-		return;
 	ws = &m->ws[m->curws];
 	if (!ws->n)
 		return;
 	col = &ws->col[ws->sel];
 	if (dw) {
-		/* snap shares to the RESIZE_PROP grid so 50% remains reachable */
+		/* niri set_column_width works while fullscreen: it resizes the
+		 * underlying column state and clears full-width, taking effect after
+		 * unfullscreen. Snap shares to the RESIZE_PROP grid so 50% stays
+		 * reachable. */
 		double full = (double)colfull(m);
-		double cur = col->fixedw > 0
-			? ((double)colwidth(ws, ws->sel, m) + GAP) / full : col->prop;
-		double minprop = ((double)MINCOLW + GAP) / full;
+		double cur, minprop = ((double)MINCOLW + GAP) / full;
+
+		if (c->fullscreen && col->maximized) {
+			if (!c->fsmaximized) {
+				cur = 1.0;
+			} else if (col->savedfixed > 0) {
+				cur = ((double)col->savedfixed + GAP) / full;
+			} else {
+				cur = col->saved > 0 ? col->saved : COLW_PROP;
+			}
+		} else {
+			cur = col->fixedw > 0
+				? ((double)colwidth(ws, ws->sel, m) + GAP) / full : col->prop;
+		}
 		col->fixedw = 0;
 		col->savedfixed = 0;
+		col->saved = 0;
 		col->maximized = 0;
+		if (c->fullscreen)
+			c->fsmaximized = 0;
 		col->prop = CLAMP(
 			(double)roundi((cur + dw * RESIZE_PROP) / RESIZE_PROP) * RESIZE_PROP,
 			minprop, 1.0);
 	}
 	if (dh) {
 		int avail = viewheight(m);
-		int cur = c->fixedh ? c->fixedh : borderoutset(c->ch, BORDER);
+		int cur = c->fixedh ? c->fixedh : borderoutset(c->ch, c->bw);
 		if (avail > 0)
 			setwinheight(m, col, c,
 			             roundi(avail * ((double)cur / avail + dh * RESIZE_PROP)));
@@ -3566,10 +3710,21 @@ togglemax(const Arg *a)
 	if (!m || !(ws = &m->ws[m->curws])->n || (ws->layer && ws->ffocus) || !sel)
 		return;
 	if (sel->fullscreen) {
-		/* niri toggle_full_width is independent of fullscreen; the column
-		 * picks up the toggled state when it leaves fullscreen. */
-		if (!sel->fswasfloat)
-			sel->fsmaximized = !sel->fsmaximized;
+		/* niri toggle_full_width is independent of fullscreen; apply it to
+		 * the column state immediately so it survives unfullscreen (and any
+		 * resize performed while fullscreen). */
+		if (!sel->fswasfloat) {
+			col = &ws->col[ws->sel];
+			if (!col->maximized) {
+				setcolmax(col, 1);
+				sel->fsmaximized = 0;
+			} else if (sel->fsmaximized) {
+				sel->fsmaximized = 0;
+			} else {
+				setcolmax(col, 0);
+				sel->fsmaximized = 0;
+			}
+		}
 		return;
 	}
 	col = &ws->col[ws->sel];
@@ -3703,6 +3858,8 @@ dragupdate(int rx, int ry)
 		if (mouse.edgedy < 0) {
 			mouse.client->fy = mouse.floaty + mouse.floath - mouse.client->fh;
 		}
+		floatsavepos(mouse.client, mouse.client->mon,
+		             mouse.client->fx, mouse.client->fy);
 	} else {
 		Workspace *ws;
 		Column *col;
@@ -3844,6 +4001,8 @@ configurerequest(XEvent *e)
 	if (ev->value_mask & CWY) {
 		c->fy = c->gy + ev->y;
 	}
+	if (ev->value_mask & (CWX | CWY))
+		floatsavepos(c, c->mon, c->fx, c->fy);
 	fitfloathints(c);
 	rearrange(c->mon);
 	sendconfigure(c);
@@ -4294,7 +4453,7 @@ main(int argc, char *argv[])
 		XFlush(dpy);
 		if (running) {
 			struct pollfd pfd = { .fd = ConnectionNumber(dpy), .events = POLLIN };
-			poll(&pfd, 1, 1000);
+			poll(&pfd, 1, -1);
 		}
 	}
 	cleanup();

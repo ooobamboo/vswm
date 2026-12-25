@@ -89,7 +89,8 @@ enum { WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, WMCOUNT };
 enum { DockType = 1, DesktopType };
 enum {
 	NET_SUPPORTED, NET_CLIENT_LIST, NET_ACTIVE_WINDOW, NET_WM_STATE,
-	NET_WM_STATE_FULLSCREEN, NET_WM_WINDOW_TYPE, NET_WM_WINDOW_TYPE_DOCK,
+	NET_WM_STATE_FULLSCREEN, NET_WM_STATE_MAXIMIZED_VER,
+	NET_WM_STATE_MAXIMIZED_HOR, NET_WM_WINDOW_TYPE, NET_WM_WINDOW_TYPE_DOCK,
 	NET_WM_WINDOW_TYPE_DESKTOP, NET_WM_WINDOW_TYPE_DIALOG,
 	NET_WM_WINDOW_TYPE_UTILITY, NET_SUPPORTING_WM_CHECK, NET_WM_NAME,
 	NET_UTF8, NET_WORKAREA, NET_FRAME_EXTENTS, NET_WM_STRUT,
@@ -108,9 +109,7 @@ typedef struct Client {
 	int floating, fullscreen, hidden, takefocus, takeinput, urgent;
 	int fsmaximized;	/* fullscreen maximized the column itself */
 	int fswasfloat;		/* entered fullscreen from the floating layer */
-	int fsfromcol, fsfromwin;	/* original column and slot for fullscreen restore */
-	int fsexpelled;		/* moved out of a shared column by fullscreen */
-	Window fsanchorwin;	/* a window in the column fullscreen was expelled from */
+	int maxwasfloat;	/* entered maximized from the floating layer */
 	int fx, fy, fw, fh;	/* logical float box (outer, may hang off monitor) */
 	double fposx, fposy;	/* float position as a fraction of the work area */
 	int minw, minh, maxw, maxh;
@@ -696,13 +695,17 @@ publishdesktops(void)
 	}
 }
 
+/* Keep the client's _NET_WM_STATE in sync with its sizing mode. Other atoms
+ * set by clients are preserved; fullscreen and maximized are managed by vswm. */
 static void
-updatefsstate(Client *c)
+updatestate(Client *c, int wantmax, int wantfull)
 {
+	Atom afull = netatoms[NET_WM_STATE_FULLSCREEN],
+	     avmax = netatoms[NET_WM_STATE_MAXIMIZED_VER],
+	     ahmax = netatoms[NET_WM_STATE_MAXIMIZED_HOR], *old, *out;
 	unsigned char *data = NULL;
 	unsigned long len = 0, outlen = 0;
-	Atom full = netatoms[NET_WM_STATE_FULLSCREEN], *old, *out;
-	int i, found = 0;
+	int i, foundfull = 0, foundmax = 0;
 
 	if (getprop(c->win, netatoms[NET_WM_STATE], XA_ATOM, 64, &data, &len) != 32) {
 		if (data) {
@@ -712,21 +715,28 @@ updatefsstate(Client *c)
 		len = 0;
 	}
 	old = (Atom *)data;
-	for (i = 0; i < (int)len; i++)
-		if (old[i] == full)
-			found = 1;
-	if (found == !!c->fullscreen) {
+	for (i = 0; i < (int)len; i++) {
+		if (old[i] == afull)
+			foundfull = 1;
+		else if (old[i] == avmax || old[i] == ahmax)
+			foundmax = 1;
+	}
+	if (foundfull == !!wantfull && foundmax == !!wantmax) {
 		if (data)
 			XFree(data);
 		return;
 	}
-	if (!(out = malloc((len + 1) * sizeof *out)))
+	if (!(out = malloc((len + 3) * sizeof *out)))
 		die("out of memory");
 	for (i = 0; i < (int)len; i++)
-		if (old[i] != full)
+		if (old[i] != afull && old[i] != avmax && old[i] != ahmax)
 			out[outlen++] = old[i];
-	if (c->fullscreen)
-		out[outlen++] = full;
+	if (wantfull)
+		out[outlen++] = afull;
+	if (wantmax) {
+		out[outlen++] = avmax;
+		out[outlen++] = ahmax;
+	}
 	if (outlen)
 		XChangeProperty(dpy, c->win, netatoms[NET_WM_STATE], XA_ATOM, 32,
 		                PropModeReplace, (unsigned char *)out, (int)outlen);
@@ -1167,6 +1177,31 @@ wsfind(Monitor *m, Client *c, int *colidx, int *winidx, int *isfloat)
 	return -1;
 }
 
+/* A column is maximized for fullscreen too (fullscreenwidth); an explicit
+ * EWMH maximize is distinguished by fsmaximized being cleared. */
+static int
+clientismaximized(Client *c)
+{
+	Monitor *m = c->mon;
+	int wsi, colidx = 0, isfloat = 0;
+
+	if (!m || (wsi = wsfind(m, c, &colidx, NULL, &isfloat)) < 0 || isfloat)
+		return 0;
+	return m->ws[wsi].col[colidx].maximized &&
+	       (!c->fullscreen || !c->fsmaximized);
+}
+
+static void
+syncclientstate(Client *c)
+{
+	Monitor *m = c->mon;
+	int wsi, colidx = 0, isfloat = 0, max = 0;
+
+	if (m && (wsi = wsfind(m, c, &colidx, NULL, &isfloat)) >= 0 && !isfloat)
+		max = m->ws[wsi].col[colidx].maximized && !c->fullscreen;
+	updatestate(c, max, c->fullscreen);
+}
+
 /* ---- geometry, frame clipping, scrolling & layout --------------------- */
 
 static void
@@ -1345,6 +1380,26 @@ setcolmax(Column *col, int on)
 	}
 }
 
+/* niri Column::add_tile_at: a non-tabbed column that gains a tile drops its
+ * pending fullscreen/maximized state, so fullscreen and tiled windows can
+ * never share a column. */
+static void
+clearcolsizing(Column *col)
+{
+	Client *x;
+
+	if (!col->maximized)
+		return;
+	setcolmax(col, 0);
+	for (x = col->c; x; x = x->next) {
+		x->fullscreen = 0;
+		x->fsmaximized = 0;
+		x->fswasfloat = 0;
+		x->maxwasfloat = 0;
+		syncclientstate(x);
+	}
+}
+
 static int
 colx(Workspace *ws, int i, Monitor *m)
 {
@@ -1511,6 +1566,7 @@ arrangecol(Workspace *ws, int ci, Monitor *m, int x, int areay,
 			wrem -= c->heightweight;
 		}
 		h = CLAMP(h, 1, MAX(1, areaheight - (y - areay)));
+		updatestate(c, col->maximized && !c->fullscreen, c->fullscreen);
 		if (c->fullscreen)
 			place(c, c == focusedtile ? m->headx : x, m->heady,
 			      m->headw, m->headh, FS_BORDER);
@@ -1621,8 +1677,10 @@ floatrecompute(Client *c, int w, int h)
 static void
 centerfloat(Client *c, Monitor *m)
 {
-	c->fx = m->x + (m->w - c->fw) / 2;
-	c->fy = m->y + (m->h - c->fh) / 2;
+	/* niri center_preferring_top_left_in_area: an oversized float is
+	 * left-aligned at the work area's top-left instead of hanging off it. */
+	c->fx = m->x + MAX(0, (m->w - c->fw) / 2);
+	c->fy = m->y + MAX(0, (m->h - c->fh) / 2);
 	floatsavepos(c, m, c->fx, c->fy);
 }
 
@@ -1697,6 +1755,7 @@ arrange(Monitor *m)
 		x += colwidth(ws, i, m) + GAP;
 	}
 	for (c = ws->floats; c; c = c->next) {
+		updatestate(c, 0, c->fullscreen);
 		if (c->fullscreen) {
 			place(c, m->headx, m->heady, m->headw, m->headh, FS_BORDER);
 			continue;
@@ -1923,8 +1982,6 @@ applystruts(void)
 		for (j = 0; j < m->nws; j++) {
 			ws = &m->ws[j];
 			for (c = ws->floats; c; c = c->next) {
-				if (!c->fw)
-					continue;
 				w = floatdimension(c->fw, c->minw, c->maxw, m->w);
 				h = floatdimension(c->fh, c->minh, c->maxh, m->h);
 				floatrecompute(c, w, h);
@@ -2060,18 +2117,10 @@ migratemon(Monitor *from, Monitor *to)
 				c->mon = to;
 			wsdelcol(ws, 0);
 		}
-		if (ws->floats) {
-			Client *head = ws->floats, *tail = head;
-
-			for (c = head; c; c = c->next) {
-				c->mon = to;
-				tail = c;
-			}
-			tail->next = tw->floats;
-			tw->floats = head;
-			ws->floats = NULL;
-			tw->ffocus = head;
-			tw->layer = 1;
+		while ((c = ws->floats)) {
+			ws->floats = c->next;
+			c->mon = to;
+			floatattach(tw, c, 1);
 		}
 		free(ws->col);
 		memset(ws, 0, sizeof *ws);
@@ -2669,7 +2718,7 @@ manage(Window w, XWindowAttributes *attrs)
 	 * extents beyond it; tools like slop add border_width and extents separately. */
 	long extents[4] = { 0, 0, 0, 0 }, wmstate[2] = { 1, None };
 	Client *c, **tail, *parent = NULL, *oldwact;
-	int wsi = -1, focus, wasactive, isfloat, at, oldsel, oldwin, oldlayer, oldn, hasfs;
+	int wsi = -1, focus, wasactive, isfloat, at, oldsel, oldwin, oldlayer, oldn, hasfs, hasmax;
 	int pcolidx = 0, pisfloat = 0, nextto = 0;
 
 	if (!(c = calloc(1, sizeof *c)))
@@ -2702,11 +2751,14 @@ manage(Window w, XWindowAttributes *attrs)
 	readhints(c);
 	hasfs = hasatom(w, netatoms[NET_WM_STATE],
 	               netatoms[NET_WM_STATE_FULLSCREEN]);
+	hasmax = hasatom(w, netatoms[NET_WM_STATE],
+	                 netatoms[NET_WM_STATE_MAXIMIZED_VER]) ||
+	         hasatom(w, netatoms[NET_WM_STATE],
+	                 netatoms[NET_WM_STATE_MAXIMIZED_HOR]);
 	c->fullscreen = hasfs;
 	if (rr.openfullscreen != RuleUnset)
 		c->fullscreen = (rr.openfullscreen == RuleOn);
-	if (hasfs || c->fullscreen)
-		updatefsstate(c);
+	updatestate(c, hasmax && !c->fullscreen, c->fullscreen);
 
 	/* Target workspace: a transient follows its parent when no rule output
 	 * differs, like niri's AddWindowTarget::NextTo. */
@@ -2739,7 +2791,8 @@ manage(Window w, XWindowAttributes *attrs)
 	/* niri Workspace::add_tile only opens a window floating when its pending
 	 * sizing mode is normal; a fullscreen request (or open-fullscreen rule)
 	 * wins over open-floating and goes into the scrolling layout. */
-	isfloat = !c->fullscreen && (rr.openfloating != RuleUnset
+	isfloat = !c->fullscreen && !(hasmax || rr.openmaximized == RuleOn) &&
+	          (rr.openfloating != RuleUnset
 		? (rr.openfloating == RuleOn) : shouldfloat(c, ws, c->fullscreen));
 
 	if (isfloat) {
@@ -2775,6 +2828,8 @@ manage(Window w, XWindowAttributes *attrs)
 			wsclampsel(ws);
 		}
 		applytiledrules(col, c, &rr);
+		if (hasmax && !c->fullscreen)
+			setcolmax(col, 1);
 	}
 	if (c->fullscreen)
 		fullscreenwidth(c, 1);
@@ -2937,20 +2992,16 @@ restorefsview(Client *c, Monitor *m)
 }
 
 static void fsexpel(Client *c, Monitor *m);
-static void fsrestore(Client *c, Monitor *m);
 
 static void
-clearfs(Client *c, int restorecol)
+clearfs(Client *c)
 {
 	Monitor *m = c->mon;
 	int wasnormal = c->fsmaximized;
 
 	fullscreenwidth(c, 0);
-	if (restorecol && c->fsexpelled)
-		fsrestore(c, m);
-	c->fullscreen = c->fswasfloat = c->fsexpelled = 0;
-	c->fsanchorwin = None;
-	updatefsstate(c);
+	c->fullscreen = c->fswasfloat = 0;
+	syncclientstate(c);
 	if (wasnormal)
 		restorefsview(c, m);
 }
@@ -2969,15 +3020,30 @@ setfloatstate(Client *c, int dorefresh)
 		int wasfs = c->fullscreen;
 
 		if (c->fullscreen)
-			clearfs(c, 0);
-		/* niri toggle_window_floating: a first float keeps the tile size and
-		 * starts at render_pos + (50, 50), clamped to the work area. */
-		if (!c->fw && !wasfs && c->cw > 0 && c->ch > 0) {
+			clearfs(c);
+		/* niri toggle_window_floating / stored_or_default_tile_pos: a first
+		 * float uses a pos rule if present, otherwise render_pos + (50, 50),
+		 * clamped to the work area with top-left precedence. */
+		if (!c->fw && c->cw > 0 && c->ch > 0) {
 			c->fw = borderoutset(c->cw, c->bw);
 			c->fh = borderoutset(c->ch, c->bw);
-			c->fx = c->cx + 50;
-			c->fy = c->cy + 50;
-			clampfloatbox(c, m, c->fw, c->fh);
+			if (c->hasfloatpos) {
+				applyfloatpos(c, m);
+			} else if (wasfs) {
+				/* A fullscreen tile's size fills the work area, so clamping
+				 * render_pos + (50, 50) lands at the work area's top-left;
+				 * the float then takes the default floating size. */
+				c->fx = c->cx + 50;
+				c->fy = c->cy + 50;
+				clampfloatbox(c, m, c->fw, c->fh);
+				c->fw = (int)(m->w * FLOATW_PROP);
+				c->fh = (int)(m->h * FLOATH_PROP);
+				fitfloathints(c);
+			} else {
+				c->fx = c->cx + 50;
+				c->fy = c->cy + 50;
+				clampfloatbox(c, m, c->fw, c->fh);
+			}
 		}
 		wsunlink(ws, colidx, c);
 		floatattach(ws, c, 1);
@@ -3001,119 +3067,34 @@ setfloatstate(Client *c, int dorefresh)
 		refresh(m);
 }
 
-/* niri keeps multi-tile fullscreen only in tabbed mode: give such a window its own column */
+/* niri keeps multi-tile fullscreen only in tabbed mode: give such a window its
+ * own column and never remember where it came from (no restore on unfullscreen). */
 static void
 fsexpel(Client *c, Monitor *m)
 {
 	Workspace *ws;
 	Column *col;
-	Client *sibling;
-	int wsi, colidx = 0, winidx = 0, isfloat = 0;
+	int wsi, colidx = 0, isfloat = 0;
 
-	if ((wsi = wsfind(m, c, &colidx, &winidx, &isfloat)) < 0 || isfloat)
+	if ((wsi = wsfind(m, c, &colidx, NULL, &isfloat)) < 0 || isfloat)
 		return;
 	ws = &m->ws[wsi];
 	col = &ws->col[colidx];
 	if (colcount(col) < 2)
 		return;
-	c->fsfromcol = colidx;
-	c->fsfromwin = winidx;
-	c->fsexpelled = 1;
-	sibling = col->c == c ? c->next : col->c;
-	c->fsanchorwin = sibling ? sibling->win : None;
 	colunlink(col, c);
 	/* niri consume_or_expel_window_right: temporary column right of source */
 	coladd(ws, c, colidx + 1);
 }
 
-/* put the window back into the column it came from when it stops being fullscreen */
+/* Shared post-state focus/view restoration for fullscreen and maximize
+ * changes: neither niri set_fullscreen nor set_maximized activates windows. */
 static void
-fsrestore(Client *c, Monitor *m)
+sizingrefresh(Client *c, Monitor *m, Monitor *oldselmon, Workspace *ws, int wsi,
+              int cwsact, Client *oldff, Client *selmark, int oldlayer)
 {
-	Workspace *ws;
-	Column *col;
-	Client *anchorclient;
-	int anchorws, floorws, colidx = 0, winidx = 0, isfloat = 0;
-	int anchorcol = 0, anchorfloat = 0;
-	Window anchorwin = c->fsanchorwin;
-
-	c->fsexpelled = 0;
-	c->fsanchorwin = None;
-	if ((floorws = wsfind(m, c, &colidx, &winidx, &isfloat)) < 0 || isfloat)
-		return;
-	ws = &m->ws[floorws];
-	col = &ws->col[colidx];
-	colunlink(col, c);
-	if (!col->c) {
-		wsdelcol(ws, colidx);
-		if (c->fsfromcol > colidx)
-			c->fsfromcol--;
-	}
-	if (anchorwin && (anchorclient = wintoclient(anchorwin))) {
-		anchorws = wsfind(m, anchorclient, &anchorcol, NULL, &anchorfloat);
-		if (anchorws == floorws && !anchorfloat)
-			c->fsfromcol = anchorcol;
-	}
-	if (!ws->n) {
-		colinsert(ws, c, 0, 0);
-		ws->sel = ws->selwin = 0;
-		return;
-	}
-	c->fsfromcol = CLAMP(c->fsfromcol, 0, ws->n - 1);
-	col = &ws->col[c->fsfromcol];
-	c->fsfromwin = CLAMP(c->fsfromwin, 0, colcount(col));
-	collink(col, c, c->fsfromwin);
-	ws->sel = c->fsfromcol;
-	ws->selwin = c->fsfromwin;
-	wsclampsel(ws);
-}
-
-static void
-setfullscreen(Client *c, int on)
-{
-	Monitor *m = c->mon, *oldselmon = selmon;
-	Workspace *ws;
-	Client *oldff, *selmark = NULL, *x;
-	SavedView oldview, oldtemp;
-	int wsi, winidx = 0, isfloat = 0, oldlayer, oldsel, oldscroll, ci, isfl, ffok, cwsact;
-
-	if (!m || on == c->fullscreen)
-		return;
-	if ((wsi = wsfind(m, c, NULL, NULL, NULL)) < 0)
-		return;
-	ws = &m->ws[wsi];
-
-	/* niri set_fullscreen never activates windows: workspace-local active state,
-	 * active monitor and global focus follow c only if c was already active there. */
-	cwsact = (c == wsfocus(ws));
-	oldff = ws->ffocus;
-	oldlayer = ws->layer;
-	oldsel = ws->sel;
-	oldscroll = ws->scroll;
-	oldview = ws->view;
-	oldtemp = ws->temp;
-	if (oldsel >= 0 && oldsel < ws->n) {
-		selmark = ws->col[oldsel].c;
-		if (selmark == c)
-			selmark = selmark->next;
-	}
-
-	if (on) {
-		savefsview(c, m);
-		if (c->floating) {
-			c->fswasfloat = 1;
-			setfloatstate(c, 0);
-		}
-		fsexpel(c, m);
-		fullscreenwidth(c, 1);
-		c->fullscreen = 1;
-		updatefsstate(c);
-	} else if (c->fswasfloat) {
-		clearfs(c, 0);
-		setfloatstate(c, 0);
-	} else {
-		clearfs(c, 1);
-	}
+	Client *x;
+	int ci, isfl, ffok, winidx = 0, isfloat = 0;
 
 	if (cwsact) {
 		/* c keeps being its workspace's active window. */
@@ -3140,8 +3121,8 @@ setfullscreen(Client *c, int on)
 		return;
 	}
 
-	/* Unfocused window changed fullscreen state: preserve ws's active column,
-	 * active float, layer, saved views, scroll and global focus. */
+	/* Unfocused window changed fullscreen/maximized state: preserve ws's
+	 * active column, active float, layer and global focus. */
 	if (oldff) {
 		ffok = 0;
 		for (x = ws->floats; x; x = x->next)
@@ -3153,9 +3134,6 @@ setfullscreen(Client *c, int on)
 			ws->ffocus = oldff;
 	}
 	ws->layer = (oldlayer && ws->ffocus) ? 1 : 0;
-	ws->view = oldview;
-	ws->temp = oldtemp;
-	ws->scroll = oldscroll;
 	if (selmark && wsfind(m, selmark, &ci, NULL, &isfl) == wsi && !isfl)
 		selcolumn(ws, ci);
 	else {
@@ -3169,6 +3147,126 @@ setfullscreen(Client *c, int on)
 	setborder(c);
 	if (sel)
 		setborder(sel);
+}
+
+/* Snapshot workspace-local active state before a sizing-mode change. */
+static void
+sizingsnapshot(Workspace *ws, Client *c, Client **oldff, Client **selmark,
+               int *oldlayer, int *cwsact)
+{
+	int oldsel = ws->sel;
+
+	*cwsact = (c == wsfocus(ws));
+	*oldff = ws->ffocus;
+	*oldlayer = ws->layer;
+	*selmark = NULL;
+	if (oldsel >= 0 && oldsel < ws->n) {
+		*selmark = colat(&ws->col[oldsel], ws->col[oldsel].selwin);
+		if (*selmark == c)
+			*selmark = (*selmark)->next;
+	}
+}
+
+static void
+setfullscreen(Client *c, int on)
+{
+	Monitor *m = c->mon, *oldselmon = selmon;
+	Workspace *ws;
+	Client *oldff, *selmark = NULL;
+	int wsi, oldlayer, cwsact;
+
+	if (!m || on == c->fullscreen)
+		return;
+	if ((wsi = wsfind(m, c, NULL, NULL, NULL)) < 0)
+		return;
+	ws = &m->ws[wsi];
+	sizingsnapshot(ws, c, &oldff, &selmark, &oldlayer, &cwsact);
+
+	if (on) {
+		savefsview(c, m);
+		if (c->floating) {
+			c->fswasfloat = 1;
+			c->maxwasfloat = 0;
+			setfloatstate(c, 0);
+		}
+		fsexpel(c, m);
+		fullscreenwidth(c, 1);
+		c->fullscreen = 1;
+		syncclientstate(c);
+	} else if (c->fswasfloat) {
+		clearfs(c);
+		setfloatstate(c, 0);
+	} else if (c->maxwasfloat && !clientismaximized(c)) {
+		/* niri set_fullscreen: restore_to_floating only applies once the
+		 * window is no longer maximized as well. */
+		c->maxwasfloat = 0;
+		clearfs(c);
+		setfloatstate(c, 0);
+	} else {
+		clearfs(c);
+	}
+
+	sizingrefresh(c, m, oldselmon, ws, wsi, cwsact, oldff, selmark, oldlayer);
+}
+
+/* niri set_maximized: a floating window maximizes as a tiled column and
+ * returns to floating on unmaximize; a shared column's window is extracted
+ * before maximizing, just like fullscreen. */
+static void
+setmaximized(Client *c, int on)
+{
+	Monitor *m = c->mon, *oldselmon = selmon;
+	Workspace *ws;
+	Client *oldff, *selmark = NULL;
+	Column *col;
+	int wsi, colidx = 0, isfloat = 0, oldlayer, cwsact;
+	int wasmax, wasnormal, needsfloat = 0;
+
+	if (!m || (wsi = wsfind(m, c, &colidx, NULL, &isfloat)) < 0)
+		return;
+	wasmax = clientismaximized(c);
+	if (on == wasmax)
+		return;
+	ws = &m->ws[wsi];
+	sizingsnapshot(ws, c, &oldff, &selmark, &oldlayer, &cwsact);
+	wasnormal = !isfloat && !c->fullscreen && !wasmax;
+
+	if (on) {
+		savefsview(c, m);
+		if (isfloat) {
+			c->maxwasfloat = 1;
+			c->fswasfloat = 0;
+			setfloatstate(c, 0);
+		}
+		fsexpel(c, m);
+		if (wsfind(m, c, &colidx, NULL, &isfloat) >= 0 && !isfloat) {
+			col = &m->ws[wsi].col[colidx];
+			setcolmax(col, 1);
+			if (c->fullscreen)
+				c->fsmaximized = 0;
+		}
+	} else if (c->fullscreen) {
+		/* niri toggle_maximized on a fullscreen+maximized window only clears
+		 * pending maximized; fullscreen keeps the column full width and
+		 * restore_to_floating is considered on unfullscreen. */
+		if (!isfloat) {
+			col = &ws->col[colidx];
+			c->fsmaximized = 1;
+		}
+	} else {
+		needsfloat = c->maxwasfloat;
+		c->maxwasfloat = 0;
+		if (!isfloat) {
+			col = &ws->col[colidx];
+			setcolmax(col, 0);
+		}
+		if (needsfloat)
+			setfloatstate(c, 0);
+		else if (wasnormal)
+			restorefsview(c, m);
+	}
+	syncclientstate(c);
+	sizingrefresh(c, m, oldselmon, ws, wsi, cwsact, oldff, selmark, oldlayer);
 }
 
 /* ---- height calculation & actions ------------------------------------ */
@@ -3261,13 +3359,8 @@ transfercol(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
 	at = insertafter(dstws);
 	dstcol = wsinscol(dstws, at);
 	*dstcol = col;
-	for (c = dstcol->c; c; c = c->next) {
+	for (c = dstcol->c; c; c = c->next)
 		c->mon = dstmon;
-		if (c->fsexpelled) {
-			c->fsexpelled = 0;
-			c->fsanchorwin = None;
-		}
-	}
 	dstws->sel = at;
 	dstws->selwin = selwin;
 	wsclampsel(dstws);
@@ -3606,7 +3699,7 @@ consumeexpel(const Arg *a)
 	Monitor *m = selmon;
 	Workspace *ws;
 	Column *col;
-	Client *c, *x;
+	Client *c;
 	int dir = a->i, ci, dst, restoreprev = 0, prevscroll = 0;
 
 	if (!m)
@@ -3641,9 +3734,9 @@ consumeexpel(const Arg *a)
 		dst = ci + dir;
 		if (dst < 0 || dst >= ws->n)
 			return;
-		for (x = ws->col[dst].c; x; x = x->next)
-			if (x->fullscreen)
-				return;
+		/* niri Column::add_tile_at clears fullscreen/maximized on a
+		 * non-tabbed target column instead of refusing the merge. */
+		clearcolsizing(&ws->col[dst]);
 		/* niri restores the previous column's view when the new right-hand
 		 * column (just opened) is consumed back to the left. */
 		if (dir < 0 && ci > 0 && ws->temp.valid && ws->temp.win == c) {
@@ -3765,6 +3858,7 @@ togglemax(const Arg *a)
 		}
 		return;
 	}
+	/* Mod+e is niri toggle_full_width: column-level, never expels a tile. */
 	col = &ws->col[ws->sel];
 	if (!col->maximized) {
 		savefsview(sel, m);
@@ -3772,7 +3866,12 @@ togglemax(const Arg *a)
 	} else {
 		setcolmax(col, 0);
 		restorefsview(sel, m);
+		if (sel->maxwasfloat) {
+			sel->maxwasfloat = 0;
+			setfloatstate(sel, 0);
+		}
 	}
+	syncclientstate(sel);
 	refresh(m);
 }
 
@@ -3817,14 +3916,8 @@ dragstart(Client *c, XButtonEvent *e)
 	if (!m)
 		return;
 	if (e->button == MOUSE_FLOAT) {
-		int switchmon = (c->mon != selmon);
-
 		focusclient(c, 0);
-		setfloatstate(c, 0);
-		if (switchmon)
-			relayout(c->mon);
-		else
-			refresh(c->mon);
+		setfloatstate(c, 1);
 		return;
 	}
 	if (mouse.active)
@@ -4164,11 +4257,32 @@ clientmessage(XEvent *e)
 		return;
 	if (ev->message_type == netatoms[NET_CLOSE_WINDOW]) {
 		closewin(c->win);
-	} else if (ev->message_type == netatoms[NET_WM_STATE] &&
-	           ((Atom)ev->data.l[1] == netatoms[NET_WM_STATE_FULLSCREEN] ||
-	            (Atom)ev->data.l[2] == netatoms[NET_WM_STATE_FULLSCREEN])) {
-		setfullscreen(c, ev->data.l[0] == 1 ? 1 :
-		              ev->data.l[0] == 0 ? 0 : !c->fullscreen);
+	} else if (ev->message_type == netatoms[NET_WM_STATE]) {
+		Atom a1 = (Atom)ev->data.l[1], a2 = (Atom)ev->data.l[2];
+		int act = (int)ev->data.l[0];
+		int wantmax = a1 == netatoms[NET_WM_STATE_MAXIMIZED_VER] ||
+		              a2 == netatoms[NET_WM_STATE_MAXIMIZED_VER] ||
+		              a1 == netatoms[NET_WM_STATE_MAXIMIZED_HOR] ||
+		              a2 == netatoms[NET_WM_STATE_MAXIMIZED_HOR];
+		int wantfull = a1 == netatoms[NET_WM_STATE_FULLSCREEN] ||
+		               a2 == netatoms[NET_WM_STATE_FULLSCREEN];
+
+		if (wantmax || wantfull) {
+			int max = act == 1 ? 1 : act == 0 ? 0 : !clientismaximized(c);
+			int full = act == 1 ? 1 : act == 0 ? 0 : !c->fullscreen;
+			/* Adding: maximize first, then fullscreen; removing: reverse. */
+			if (act == 0) {
+				if (wantfull)
+					setfullscreen(c, full);
+				if (wantmax)
+					setmaximized(c, max);
+			} else {
+				if (wantmax)
+					setmaximized(c, max);
+				if (wantfull)
+					setfullscreen(c, full);
+			}
+		}
 	} else if (ev->message_type == netatoms[NET_ACTIVE_WINDOW] &&
 	           (ev->data.l[0] == 2 ||
 	            (ev->data.l[1] && (Time)ev->data.l[1] >= lastinput))) {
@@ -4283,6 +4397,8 @@ initatoms(void)
 		[NET_ACTIVE_WINDOW]          = "_NET_ACTIVE_WINDOW",
 		[NET_WM_STATE]               = "_NET_WM_STATE",
 		[NET_WM_STATE_FULLSCREEN]    = "_NET_WM_STATE_FULLSCREEN",
+		[NET_WM_STATE_MAXIMIZED_VER] = "_NET_WM_STATE_MAXIMIZED_VER",
+		[NET_WM_STATE_MAXIMIZED_HOR] = "_NET_WM_STATE_MAXIMIZED_HOR",
 		[NET_WM_WINDOW_TYPE]         = "_NET_WM_WINDOW_TYPE",
 		[NET_WM_WINDOW_TYPE_DOCK]    = "_NET_WM_WINDOW_TYPE_DOCK",
 		[NET_WM_WINDOW_TYPE_DESKTOP] = "_NET_WM_WINDOW_TYPE_DESKTOP",

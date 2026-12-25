@@ -14,10 +14,11 @@ make
 make install                 # PREFIX defaults to /usr/local; DESTDIR is honoured
 ```
 
-Optional debug build:
+Optional debug build and static check:
 
 ```sh
-make DEBUG=1                 # adds state dumps when VSWM_DUMP=1 is set in the environment
+make DEBUG=1                 # state dumps (VSWM_DUMP=1), -Wshadow/-Wundef, ASan/UBSan
+make check                   # strict compile check (-Werror)
 ```
 
 Start `vswm` from your X session in place of the existing window manager, for example:
@@ -124,6 +125,7 @@ its size and `Mod+Shift+h/j/k/l` move it; `Mod+j/k` moves between floats on the 
 layer without crossing workspaces. Toggling maximize on a fullscreen column takes effect
 when it leaves fullscreen.
 
+
 ### Workspaces and columns
 
 New tiled windows are inserted to the right of the focused column. Dialogs, utilities,
@@ -133,9 +135,11 @@ keys clamp to the last existing workspace (the empty tail) and do not synthesize
 workspaces between the first and target.
 
 Toggling a tiled window to floating keeps its current size and places it 50 pixels down and
-right of its tile, clamped to the work area; toggling a float back to tiled gives it a
-column fixed to the float's width. A floating transient stays above its parent when the
-parent is raised.
+right of its tile (or at the rule's `pos` if one is set), clamped with top-left precedence;
+centering an oversized float leaves it at the work area's top-left, and a fullscreen window
+toggled to floating takes the default float size at the work area's top-left. Toggling a float
+back to tiled gives it a column fixed to the float's width. A floating transient stays above
+its parent when the parent is raised.
 
 An emptied source workspace is pruned, so workspaces stay packed from the top and number keys
 do not land on leftover blanks. `Mod+Ctrl+n/p` moves the focused column to the adjacent
@@ -146,11 +150,13 @@ numbered workspace. The same rule applies to monitors with `Mod+Alt+Ctrl+h/j/k/l
 carry it, while column moves leave it alone.
 
 A fullscreen window travels with its column and keeps fullscreen. A window that enters
-fullscreen while sharing a column is moved into a column of its own, and returning from
-fullscreen restores it to the column it came from. `Mod+j/k` and `Mod+Shift+j/k` do not move
-focus behind the fullscreen window inside its column; at the column edge, `Mod+j/k` crosses
-to the adjacent workspace, while `Mod+Shift+j/k` moves the fullscreen column (keeping
-fullscreen) to that workspace.
+fullscreen or EWMH-maximized state while sharing a column is moved into a column of its own,
+and returning to normal keeps it in that column — niri does not remember the original column.
+A column that gains a tile by consuming drops fullscreen/maximized rather than mixing tiled and
+fullscreen windows, so `Mod+,` / `Mod+.` can merge a neighbour into a fullscreen column.
+`Mod+j/k` and `Mod+Shift+j/k` do not move focus behind the fullscreen window inside its column;
+at the column edge, `Mod+j/k` crosses to the adjacent workspace, while `Mod+Shift+j/k` moves
+the fullscreen column (keeping fullscreen) to that workspace.
 
 ## EWMH and external bars
 
@@ -176,15 +182,17 @@ each monitor's own workspaces. `_NET_WORKAREA` stays a single four-value rectang
 selected monitor.
 
 vswm handles `_NET_ACTIVE_WINDOW`, `_NET_CLOSE_WINDOW`, `_NET_CURRENT_DESKTOP`, and
-fullscreen requests through `_NET_WM_STATE`. Window types `DOCK`, `DESKTOP`, `DIALOG`, and
-`UTILITY` are recognised. Other `_NET_WM_STATE` atoms set by clients are preserved, but
-fullscreen is the only state vswm adds or removes.
-
+fullscreen / maximized (`_NET_WM_STATE_MAXIMIZED_VER` and `_NET_WM_STATE_MAXIMIZED_HOR`)
+requests through `_NET_WM_STATE`. Window types `DOCK`, `DESKTOP`, `DIALOG`, and `UTILITY` are
+recognised. Other `_NET_WM_STATE` atoms set by clients are preserved, but fullscreen and
+maximized are the only states vswm adds or removes. A maximized request on a floating window
+tiled it and returns it to floating on unmaximize; a maximized request on a window sharing a
+column gives it a column of its own, and unmaximizing keeps it there.
 
 ## Limitations
 
 - No built-in bar or text rendering; settings are compile-time with no runtime reload.
-- EWMH support is partial: fullscreen is the only supported `_NET_WM_STATE`; no
+- EWMH support is partial: fullscreen and maximized are the only supported `_NET_WM_STATE`s; no
   client stacking list (`_NET_CLIENT_LIST_STACKING`) or `_NET_WM_PING`. EWMH has only one
   current desktop, so a bar on a non-focused monitor cannot mark that monitor's current
   workspace as active from EWMH desktop state alone.

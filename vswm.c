@@ -1923,6 +1923,8 @@ applystruts(void)
 		for (j = 0; j < m->nws; j++) {
 			ws = &m->ws[j];
 			for (c = ws->floats; c; c = c->next) {
+				if (!c->fw)
+					continue;
 				w = floatdimension(c->fw, c->minw, c->maxw, m->w);
 				h = floatdimension(c->fh, c->minh, c->maxh, m->h);
 				floatrecompute(c, w, h);
@@ -2058,10 +2060,18 @@ migratemon(Monitor *from, Monitor *to)
 				c->mon = to;
 			wsdelcol(ws, 0);
 		}
-		while ((c = ws->floats)) {
-			ws->floats = c->next;
-			c->mon = to;
-			floatattach(tw, c, 1);
+		if (ws->floats) {
+			Client *head = ws->floats, *tail = head;
+
+			for (c = head; c; c = c->next) {
+				c->mon = to;
+				tail = c;
+			}
+			tail->next = tw->floats;
+			tw->floats = head;
+			ws->floats = NULL;
+			tw->ffocus = head;
+			tw->layer = 1;
 		}
 		free(ws->col);
 		memset(ws, 0, sizeof *ws);
@@ -3064,7 +3074,8 @@ setfullscreen(Client *c, int on)
 	Monitor *m = c->mon, *oldselmon = selmon;
 	Workspace *ws;
 	Client *oldff, *selmark = NULL, *x;
-	int wsi, winidx = 0, isfloat = 0, oldlayer, oldsel, ci, isfl, ffok, cwsact;
+	SavedView oldview, oldtemp;
+	int wsi, winidx = 0, isfloat = 0, oldlayer, oldsel, oldscroll, ci, isfl, ffok, cwsact;
 
 	if (!m || on == c->fullscreen)
 		return;
@@ -3078,6 +3089,9 @@ setfullscreen(Client *c, int on)
 	oldff = ws->ffocus;
 	oldlayer = ws->layer;
 	oldsel = ws->sel;
+	oldscroll = ws->scroll;
+	oldview = ws->view;
+	oldtemp = ws->temp;
 	if (oldsel >= 0 && oldsel < ws->n) {
 		selmark = ws->col[oldsel].c;
 		if (selmark == c)
@@ -3127,7 +3141,7 @@ setfullscreen(Client *c, int on)
 	}
 
 	/* Unfocused window changed fullscreen state: preserve ws's active column,
-	 * active float, layer and global focus (selmon, sel, X input focus). */
+	 * active float, layer, saved views, scroll and global focus. */
 	if (oldff) {
 		ffok = 0;
 		for (x = ws->floats; x; x = x->next)
@@ -3139,6 +3153,9 @@ setfullscreen(Client *c, int on)
 			ws->ffocus = oldff;
 	}
 	ws->layer = (oldlayer && ws->ffocus) ? 1 : 0;
+	ws->view = oldview;
+	ws->temp = oldtemp;
+	ws->scroll = oldscroll;
 	if (selmark && wsfind(m, selmark, &ci, NULL, &isfl) == wsi && !isfl)
 		selcolumn(ws, ci);
 	else {
@@ -3800,8 +3817,14 @@ dragstart(Client *c, XButtonEvent *e)
 	if (!m)
 		return;
 	if (e->button == MOUSE_FLOAT) {
+		int switchmon = (c->mon != selmon);
+
 		focusclient(c, 0);
-		setfloatstate(c, 1);
+		setfloatstate(c, 0);
+		if (switchmon)
+			relayout(c->mon);
+		else
+			refresh(c->mon);
 		return;
 	}
 	if (mouse.active)

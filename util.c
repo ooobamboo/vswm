@@ -87,9 +87,13 @@ spawnprog(const char *const *av)
 		return;
 	}
 	if (pid == 0) {
+		sigset_t empty;
+
 		if (dpy)
 			close(ConnectionNumber(dpy));
 		setsid();
+		sigemptyset(&empty);
+		sigprocmask(SIG_SETMASK, &empty, NULL);
 		signal(SIGCHLD, SIG_DFL);
 		execvp(av[0], (char *const *)av);
 		fprintf(stderr, "%s: execvp %s: %s\n", argv0, av[0], strerror(errno));

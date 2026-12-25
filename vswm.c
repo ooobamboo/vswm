@@ -1,12 +1,13 @@
 /* vswm: a vertical-workspace scrolling window manager for X11.
  * config.h is the only config.
  */
-#include <poll.h>
+#include <errno.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
@@ -219,6 +220,7 @@ const char *argv0;
 static Window root, checkwin;
 static int screen, shuttingdown, nmons;
 static volatile sig_atomic_t running = 1;
+static sigset_t termsig, termoldmask;
 static Colormap cmap;
 static Monitor mons[MAXMON], *selmon;
 static Client *clients, *sel;
@@ -710,17 +712,20 @@ updatefsstate(Client *c)
 		len = 0;
 	}
 	old = (Atom *)data;
+	for (i = 0; i < (int)len; i++)
+		if (old[i] == full)
+			found = 1;
+	if (found == !!c->fullscreen) {
+		if (data)
+			XFree(data);
+		return;
+	}
 	if (!(out = malloc((len + 1) * sizeof *out)))
 		die("out of memory");
-	for (i = 0; i < (int)len; i++) {
-		if (old[i] == full) {
-			found = 1;
-			if (!c->fullscreen)
-				continue;
-		}
-		out[outlen++] = old[i];
-	}
-	if (c->fullscreen && !found)
+	for (i = 0; i < (int)len; i++)
+		if (old[i] != full)
+			out[outlen++] = old[i];
+	if (c->fullscreen)
 		out[outlen++] = full;
 	if (outlen)
 		XChangeProperty(dpy, c->win, netatoms[NET_WM_STATE], XA_ATOM, 32,
@@ -830,20 +835,15 @@ colindex(Column *col, Client *t)
 static void
 collink(Column *col, Client *c, int at)
 {
-	Client *x;
+	Client **p;
 	int i = 0;
 
-	if (col->c && CLAMP(at, 0, colcount(col)) <= col->selwin)
-		col->selwin++;
-	if (at <= 0 || !col->c) {
-		c->next = col->c;
-		col->c = c;
-		return;
-	}
-	for (x = col->c; x->next && i < at - 1; x = x->next, i++)
+	for (p = &col->c; *p && i < at; p = &(*p)->next, i++)
 		;
-	c->next = x->next;
-	x->next = c;
+	if (col->c && i <= col->selwin)
+		col->selwin++;
+	c->next = *p;
+	*p = c;
 }
 
 static void
@@ -1596,17 +1596,26 @@ floatsavepos(Client *c, Monitor *m, int x, int y)
 }
 
 static void
+floatclamp(Client *c, Monitor *m, int w, int h)
+{
+	if (!m || m->w <= 0 || m->h <= 0)
+		return;
+	c->fx = floatposition(c->fx, w, m->x, m->w);
+	c->fy = floatposition(c->fy, h, m->y, m->h);
+}
+
+/* Recompute the logical position from the work-area fraction when the monitor
+ * or its work area changes, keeping the minimum visible part on screen. */
+static void
 floatrecompute(Client *c, int w, int h)
 {
 	Monitor *m = c->mon;
-	int x, y;
 
 	if (!m || m->w <= 0 || m->h <= 0)
 		return;
-	x = m->x + roundi(c->fposx * m->w);
-	y = m->y + roundi(c->fposy * m->h);
-	c->fx = floatposition(x, w, m->x, m->w);
-	c->fy = floatposition(y, h, m->y, m->h);
+	c->fx = m->x + roundi(c->fposx * m->w);
+	c->fy = m->y + roundi(c->fposy * m->h);
+	floatclamp(c, m, w, h);
 }
 
 static void
@@ -1699,7 +1708,7 @@ arrange(Monitor *m)
 		}
 		w = floatdimension(c->fw, c->minw, c->maxw, m->w);
 		h = floatdimension(c->fh, c->minh, c->maxh, m->h);
-		floatrecompute(c, w, h);
+		floatclamp(c, m, w, h);
 		place(c, c->fx, c->fy, w, h, BORDER);
 	}
 }
@@ -1874,7 +1883,9 @@ static void
 applystruts(void)
 {
 	Monitor *m;
-	int i, k, e, edge[4];
+	Workspace *ws;
+	Client *c;
+	int i, j, k, e, edge[4], w, h;
 	int sw = DisplayWidth(dpy, screen), sh = DisplayHeight(dpy, screen);
 
 	for (i = 0; i < nmons; i++) {
@@ -1904,6 +1915,19 @@ applystruts(void)
 		m->y = m->heady + edge[2];
 		m->w = MAX(1, m->headw - edge[0] - edge[1]);
 		m->h = MAX(1, m->headh - edge[2] - edge[3]);
+	}
+	/* Struts or monitor heads changed: rescale float positions from their
+	 * work-area fractions (also covers recheckmons via its applystruts call). */
+	for (i = 0; i < nmons; i++) {
+		m = &mons[i];
+		for (j = 0; j < m->nws; j++) {
+			ws = &m->ws[j];
+			for (c = ws->floats; c; c = c->next) {
+				w = floatdimension(c->fw, c->minw, c->maxw, m->w);
+				h = floatdimension(c->fh, c->minh, c->maxh, m->h);
+				floatrecompute(c, w, h);
+			}
+		}
 	}
 }
 
@@ -2403,7 +2427,7 @@ setcurws(Monitor *m, int idx, int bottom)
 }
 
 static void
-focusclient(Client *c)
+focusclient(Client *c, int dorefresh)
 {
 	Monitor *m;
 	Workspace *ws;
@@ -2429,7 +2453,7 @@ focusclient(Client *c)
 	}
 	if (wsi != m->curws)
 		setcurws(m, wsi, 0);
-	else
+	else if (dorefresh)
 		relayout(m);
 }
 
@@ -3249,7 +3273,8 @@ transferwin(Workspace *srcws, Monitor *dstmon, Workspace *dstws)
 		c->mon = dstmon;
 		/* niri keeps the floating position fraction of the work area, so a
 		 * move to another output re-places it proportionally. */
-		floatrecompute(c, c->fw, c->fh);
+		floatrecompute(c, floatdimension(c->fw, c->minw, c->maxw, dstmon->w),
+		               floatdimension(c->fh, c->minh, c->maxh, dstmon->h));
 		floatattach(dstws, c, 1);
 		clearviews(dstws);
 		return 1;
@@ -3715,15 +3740,11 @@ togglemax(const Arg *a)
 		 * resize performed while fullscreen). */
 		if (!sel->fswasfloat) {
 			col = &ws->col[ws->sel];
-			if (!col->maximized) {
+			if (!col->maximized)
 				setcolmax(col, 1);
-				sel->fsmaximized = 0;
-			} else if (sel->fsmaximized) {
-				sel->fsmaximized = 0;
-			} else {
+			else if (!sel->fsmaximized)
 				setcolmax(col, 0);
-				sel->fsmaximized = 0;
-			}
+			sel->fsmaximized = 0;
 		}
 		return;
 	}
@@ -3779,7 +3800,7 @@ dragstart(Client *c, XButtonEvent *e)
 	if (!m)
 		return;
 	if (e->button == MOUSE_FLOAT) {
-		focusclient(c);
+		focusclient(c, 0);
 		setfloatstate(c, 1);
 		return;
 	}
@@ -3791,7 +3812,7 @@ dragstart(Client *c, XButtonEvent *e)
 	if (c != sel) {
 		if (!mouse.moving)
 			return;
-		focusclient(c);
+		focusclient(c, 1);
 	}
 	if (!c->floating) {
 		ws = &m->ws[m->curws];
@@ -3848,6 +3869,8 @@ dragupdate(int rx, int ry)
 		}
 		mouse.client->fx = mouse.floatx + dx;
 		mouse.client->fy = mouse.floaty + dy;
+		floatsavepos(mouse.client, mouse.client->mon,
+		             mouse.client->fx, mouse.client->fy);
 	} else if (mouse.client->floating) {
 		mouse.client->fw = mouse.floatw + mouse.edgedx * dx;
 		mouse.client->fh = mouse.floath + mouse.edgedy * dy;
@@ -3905,7 +3928,7 @@ mouseevent(XEvent *e)
 		if (CLEANMASK(e->xbutton.state) & MODKEY)
 			dragstart(c, &e->xbutton);
 		else
-			focusclient(c);
+			focusclient(c, 1);
 		if (e->xbutton.window != root) {
 			XAllowEvents(dpy, ReplayPointer, CurrentTime);
 			XSync(dpy, False);
@@ -4126,7 +4149,7 @@ clientmessage(XEvent *e)
 	} else if (ev->message_type == netatoms[NET_ACTIVE_WINDOW] &&
 	           (ev->data.l[0] == 2 ||
 	            (ev->data.l[1] && (Time)ev->data.l[1] >= lastinput))) {
-		focusclient(c);
+		focusclient(c, 1);
 	} else if (ev->message_type == netatoms[NET_ACTIVE_WINDOW]) {
 		seturgent(c, 1);
 	}
@@ -4360,6 +4383,13 @@ setup(void)
 	sigaction(SIGINT, &termact, NULL);
 	sigaction(SIGTERM, &termact, NULL);
 	sigaction(SIGHUP, &termact, NULL);
+	/* Hold termination signals outside pselect so a signal arriving between
+	 * checking running and waiting cannot be missed (poll(..., -1) race). */
+	sigemptyset(&termsig);
+	sigaddset(&termsig, SIGINT);
+	sigaddset(&termsig, SIGTERM);
+	sigaddset(&termsig, SIGHUP);
+	sigprocmask(SIG_BLOCK, &termsig, &termoldmask);
 	XSetErrorHandler(xerrorstart);
 	screen = DefaultScreen(dpy);
 	root = RootWindow(dpy, screen);
@@ -4452,10 +4482,17 @@ main(int argc, char *argv[])
 		}
 		XFlush(dpy);
 		if (running) {
-			struct pollfd pfd = { .fd = ConnectionNumber(dpy), .events = POLLIN };
-			poll(&pfd, 1, -1);
+			fd_set rfds;
+			int xfd = ConnectionNumber(dpy);
+
+			FD_ZERO(&rfds);
+			FD_SET(xfd, &rfds);
+			if (pselect(xfd + 1, &rfds, NULL, NULL, NULL, &termoldmask) < 0 &&
+			    errno != EINTR)
+				break;
 		}
 	}
+	sigprocmask(SIG_SETMASK, &termoldmask, NULL);
 	cleanup();
 	return 0;
 }

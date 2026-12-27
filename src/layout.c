@@ -1,4 +1,5 @@
 /* layout.c: column geometry, scrolling strip layout and view fitting. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -209,6 +210,41 @@ vswm_insert_after(const struct workspace *ws)
 	return ws->n ? vswm_clamp_int(ws->sel, 0, ws->n - 1) + 1 : 0;
 }
 
+/* niri remove_column_by_idx: the active column that was opened right
+ * after the previous one is removed, so restore the previous column and
+ * its saved view offset. */
+bool
+vswm_ws_prev_view(const struct workspace *ws, int ci,
+	const struct client *c, int *selwin, int *scroll)
+{
+	if (ci <= 0 || ci != ws->sel || !ws->temp.valid
+			|| ws->temp.win != c
+			|| vswm_col_count(&ws->col[ci]) != 1) {
+		return false;
+	}
+	*selwin = ws->temp.selwin;
+	*scroll = ws->temp.scroll;
+	return true;
+}
+
+void
+vswm_ws_restore_prev(struct workspace *ws, int ci, int selwin,
+	int scroll)
+{
+	int nwin;
+
+	if (!ws->n) {
+		return;
+	}
+	ws->sel = vswm_clamp_int(ci - 1, 0, ws->n - 1);
+	nwin = vswm_col_count(&ws->col[ws->sel]);
+	ws->selwin = vswm_clamp_int(selwin, 0,
+		vswm_max_int(0, nwin - 1));
+	vswm_ws_clamp_sel(ws);
+	ws->scroll = scroll;
+	vswm_clear_view(&ws->temp);
+}
+
 void
 vswm_ws_unlink(struct workspace *ws, int ci, struct client *c)
 {
@@ -337,8 +373,6 @@ vswm_col_width(const struct vswm *wm, struct workspace *ws, int i,
 {
 	struct column *col = &ws->col[i];
 	struct client *c;
-	int view = vswm_max_int(1, vswm_view_width(wm, m));
-	int minw = vswm_min_int(wm->cfg.mincolw, view);
 	int full = col_full(wm, m), w, cmin = 0, cmax = 0;
 
 	/* niri pending_sizing_mode gives fullscreen priority over maximized.
@@ -369,7 +403,9 @@ vswm_col_width(const struct vswm *wm, struct workspace *ws, int i,
 	} else if (col->fixedw > 0) {
 		w = col->fixedw;
 	} else {
-		w = vswm_roundi((double)full * col->prop - wm->cfg.gap);
+		/* niri request_tile_size floors proportional widths so columns
+		 * that add up to the working area fit exactly. */
+		w = (int)floor((double)full * col->prop - wm->cfg.gap);
 	}
 	if (cmin) {
 		w = vswm_max_int(w, cmin);
@@ -377,20 +413,18 @@ vswm_col_width(const struct vswm *wm, struct workspace *ws, int i,
 	if (cmax) {
 		w = vswm_min_int(w, vswm_max_int(cmax, cmin));
 	}
-	return vswm_clamp_int(w, minw, view);
+	return vswm_max_int(vswm_border_outset(1, wm->cfg.border), w);
 }
 
 void
 vswm_set_col_width(const struct vswm *wm, struct column *col,
 	struct monitor *m, int w)
 {
-	int view = vswm_max_int(1, vswm_view_width(wm, m));
-	int minw = vswm_min_int(wm->cfg.mincolw, view);
-	int full = col_full(wm, m);
-
-	w = vswm_clamp_int(w, minw, view);
-	col->fixedw = 0;
-	col->prop = ((double)w + wm->cfg.gap) / full;
+	(void)m;
+	/* niri interactive resize uses SetFixed: the column gets a fixed
+	 * pixel width, not a proportion. */
+	col->fixedw = vswm_max_int(
+		vswm_border_outset(1, wm->cfg.border), w);
 	col->maximized = false;
 	col->fullwidth = false;
 }
@@ -466,7 +500,7 @@ void
 vswm_fit_scroll(const struct vswm *wm, struct workspace *ws,
 	struct monitor *m)
 {
-	int view = vswm_view_width(wm, m), x, w;
+	int gap = wm->cfg.gap, x, w, pad, left, right;
 
 	if (!ws->n || ws->sel < 0 || ws->sel >= ws->n) {
 		ws->scroll = 0;
@@ -474,17 +508,26 @@ vswm_fit_scroll(const struct vswm *wm, struct workspace *ws,
 	}
 	x = col_x(wm, ws, ws->sel, m);
 	w = vswm_col_width(wm, ws, ws->sel, m);
-	if (w >= view) {
-		ws->scroll = x;
+	/* niri compute_new_view_offset: columns wider than the working
+	 * area are left-aligned without padding; otherwise padding is
+	 * clamped to half the free space. */
+	if (w >= m->w) {
+		ws->scroll = x + gap;
 		return;
 	}
-	if (ws->scroll <= x && x + w <= ws->scroll + view) {
+	pad = (m->w - w) / 2;
+	if (pad > gap) {
+		pad = gap;
+	}
+	left = x + gap - pad;
+	right = x + gap + w + pad - m->w;
+	if (ws->scroll <= left && right <= ws->scroll) {
 		return;
 	}
-	if (abs(ws->scroll - x) <= abs(ws->scroll + view - (x + w))) {
-		ws->scroll = x;
+	if (abs(ws->scroll - left) <= abs(ws->scroll - right)) {
+		ws->scroll = left;
 	} else {
-		ws->scroll = x + w - view;
+		ws->scroll = right;
 	}
 }
 
@@ -511,8 +554,8 @@ vswm_ensure_visible(const struct vswm *wm, struct monitor *m)
 static int
 client_min_h(const struct vswm *wm, const struct client *c)
 {
-	return c->minh
-		? vswm_border_outset(c->minh, wm->cfg.border) : 1;
+	return vswm_border_outset(vswm_max_int(1, c->minh),
+		wm->cfg.border);
 }
 
 static void
@@ -522,7 +565,7 @@ arrange_col(const struct vswm *wm, struct workspace *ws, int ci,
 {
 	struct column *col = &ws->col[ci];
 	struct fit_entry {
-		int minh, atmin;
+		int minh, atmin, pinnedh;
 	} fitbuf[64], *fit = fitbuf;
 	struct client *c;
 	int n = vswm_col_count(col);
@@ -545,8 +588,25 @@ arrange_col(const struct vswm *wm, struct workspace *ws, int ci,
 	for (c = col->c, k = 0; c; c = c->next, k++) {
 		fit[k].atmin = 0;
 		fit[k].minh = client_min_h(wm, c);
-		if (c->fixedh) {
-			pinned += c->fixedh;
+		/* niri update_tile_sizes forces a fixed height for exact
+		 * min-height == max-height constraints (overriding stored
+		 * fixed heights). */
+		fit[k].pinnedh = (c->minh > 0 && c->minh == c->maxh)
+			? fit[k].minh : c->fixedh;
+		if (fit[k].pinnedh) {
+			if (c->maxh) {
+				fit[k].pinnedh = vswm_min_int(
+					fit[k].pinnedh,
+					vswm_border_outset(c->maxh,
+						wm->cfg.border));
+			}
+			if (c->minh) {
+				fit[k].pinnedh = vswm_max_int(
+					fit[k].pinnedh,
+					vswm_border_outset(c->minh,
+						wm->cfg.border));
+			}
+			pinned += fit[k].pinnedh;
 		} else {
 			autosminh += fit[k].minh;
 			if (n == 1 || c->heightweight <= 0) {
@@ -566,7 +626,7 @@ arrange_col(const struct vswm *wm, struct workspace *ws, int ci,
 		autocount = 0;
 		changed = false;
 		for (c = col->c, k = 0; c; c = c->next, k++) {
-			if (!c->fixedh && !fit[k].atmin) {
+			if (!fit[k].pinnedh && !fit[k].atmin) {
 				weightsum += c->heightweight;
 				autocount++;
 			}
@@ -575,7 +635,7 @@ arrange_col(const struct vswm *wm, struct workspace *ws, int ci,
 			break;
 		}
 		for (c = col->c, k = 0; c; c = c->next, k++) {
-			if (!c->fixedh && !fit[k].atmin
+			if (!fit[k].pinnedh && !fit[k].atmin
 					&& vswm_roundi((freespace
 						- minreserve) * c->heightweight
 						/ weightsum) < fit[k].minh) {
@@ -596,16 +656,16 @@ arrange_col(const struct vswm *wm, struct workspace *ws, int ci,
 	autoi = autocount;
 	y = areay;
 	for (c = col->c, k = 0; c; c = c->next, k++) {
-		if (c->fixedh) {
+		if (fit[k].pinnedh) {
 			if (pinnum == pinden) {
-				h = c->fixedh;
+				h = fit[k].pinnedh;
 			} else {
 				/* distribute scaling remainder evenly across
 				 * pinned windows */
-				h = (int)(((long)c->fixedh * pinrem
+				h = (int)(((long)fit[k].pinnedh * pinrem
 					+ pindenrem / 2) / pindenrem);
 				pinrem -= h;
-				pindenrem -= c->fixedh;
+				pindenrem -= fit[k].pinnedh;
 			}
 		} else if (fit[k].atmin) {
 			h = fit[k].minh;
@@ -677,8 +737,8 @@ vswm_arrange(const struct vswm *wm, struct monitor *m)
 			continue;
 		}
 		if (!c->fw) {
-			c->fw = (int)(m->w * wm->cfg.floatw_prop);
-			c->fh = (int)(m->h * wm->cfg.floath_prop);
+			c->fw = c->reqw > 0 ? c->reqw : 1;
+			c->fh = c->reqh > 0 ? c->reqh : 1;
 			vswm_place_float_init(wm, c, m);
 		}
 		w = vswm_float_dimension(wm, c->fw, c->minw, c->maxw,
@@ -713,8 +773,6 @@ vswm_set_win_height(const struct vswm *wm, struct monitor *m,
 	int avail = view_height(wm, m)
 		- (vswm_max_int(1, n) - 1) * wm->cfg.gap;
 	int others = 0;
-	int cur = c->fixedh ? c->fixedh
-		: vswm_border_outset(c->ch, c->bw);
 
 	/* niri Column::set_window_height: converting an auto height to fixed
 	 * first converts all heights to auto weights, so other windows only
@@ -733,18 +791,15 @@ vswm_set_win_height(const struct vswm *wm, struct monitor *m,
 		h = vswm_min_int(h,
 			vswm_border_outset(c->maxh, wm->cfg.border));
 	}
-	/* Keep minwin as a resize floor, but never grow a window that is
-	 * already smaller than minwin (e.g. an auto tile squeezed by a pinned
-	 * neighbour). */
-	h = vswm_max_int(h, vswm_min_int(wm->cfg.minwin, cur));
 	if (c->minh) {
 		h = vswm_max_int(h,
 			vswm_border_outset(c->minh, wm->cfg.border));
 	}
 	/* niri set_window_height clears is_pending_maximized (but keeps
 	 * is_full_width) and updates tile sizes immediately. */
+	h = vswm_max_int(h, vswm_border_outset(1, wm->cfg.border));
 	col->maximized = false;
-	c->fixedh = vswm_max_int(1, h);
+	c->fixedh = h;
 }
 
 void
@@ -760,9 +815,20 @@ vswm_resize(struct vswm *wm, const union arg *a)
 		return;
 	}
 	if (c->floating) {
-		c->fw += dw * (int)(m->w * wm->cfg.resize_prop);
-		c->fh += dh * (int)(m->h * wm->cfg.resize_prop);
+		int w, h;
+
+		c->fw = vswm_roundi((double)c->fw
+			+ dw * (double)m->w * wm->cfg.resize_prop);
+		c->fh = vswm_roundi((double)c->fh
+			+ dh * (double)m->h * wm->cfg.resize_prop);
 		vswm_fit_float_hints(wm, c);
+		/* niri FloatingSpace::Data::update recomputes the logical
+		 * position from the stored fraction when the size changes. */
+		w = vswm_float_dimension(wm, c->fw, c->minw, c->maxw,
+			m->w);
+		h = vswm_float_dimension(wm, c->fh, c->minh, c->maxh,
+			m->h);
+		vswm_float_recompute(c, w, h);
 		vswm_arrange(wm, m);
 		return;
 	}
@@ -778,9 +844,8 @@ vswm_resize(struct vswm *wm, const union arg *a)
 		 * clears full-width and maximized, and takes effect after
 		 * unfullscreen. */
 		double full = (double)col_full(wm, m);
-		double cur, minprop, prop;
+		double cur, prop;
 
-		minprop = ((double)wm->cfg.mincolw + wm->cfg.gap) / full;
 		if (col->fullwidth || col->maximized) {
 			cur = 1.0;
 		} else if (col->fixedw > 0) {
@@ -791,20 +856,19 @@ vswm_resize(struct vswm *wm, const union arg *a)
 		col->fixedw = 0;
 		col->maximized = false;
 		col->fullwidth = false;
-		prop = (double)vswm_roundi((cur
-			+ dw * wm->cfg.resize_prop)
-			/ wm->cfg.resize_prop) * wm->cfg.resize_prop;
-		col->prop = vswm_clamp_double(prop, minprop, 1.0);
+		prop = cur + dw * wm->cfg.resize_prop;
+		col->prop = vswm_clamp_double(prop, 0.0, 100.0);
 	}
 	if (dh) {
-		int avail = view_height(wm, m);
+		int full = m->h - wm->cfg.gap;
 		int cur = c->fixedh ? c->fixedh
 			: vswm_border_outset(c->ch, c->bw);
 
-		if (avail > 0) {
+		if (full > 0) {
 			vswm_set_win_height(wm, m, col, c,
-				vswm_roundi(avail * ((double)cur / avail
-					+ dh * wm->cfg.resize_prop)));
+				vswm_roundi((double)cur
+					+ dh * wm->cfg.resize_prop
+					* full));
 		}
 	}
 	vswm_refresh(wm, m);
@@ -823,15 +887,26 @@ vswm_center_col(struct vswm *wm, const union arg *a)
 	}
 	ws = &m->ws[m->curws];
 	if (ws->layer && (c = ws->ffocus)) {
-		vswm_center_float(c, m);
+		vswm_center_float(wm, c, m);
 		vswm_arrange(wm, m);
 		return;
 	}
 	if (!ws->n) {
 		return;
 	}
-	ws->scroll = col_x(wm, ws, ws->sel, m)
-		+ (vswm_col_width(wm, ws, ws->sel, m)
-			- vswm_view_width(wm, m)) / 2;
+	{
+		int x = col_x(wm, ws, ws->sel, m);
+		int w = vswm_col_width(wm, ws, ws->sel, m);
+		int view = vswm_view_width(wm, m);
+
+		/* niri compute_new_view_offset_centered: columns wider than
+		 * the working area fall back to fit (left-aligned without
+		 * padding). */
+		if (w >= m->w) {
+			ws->scroll = x + wm->cfg.gap;
+		} else {
+			ws->scroll = x + (w - view) / 2;
+		}
+	}
 	vswm_refresh(wm, m);
 }

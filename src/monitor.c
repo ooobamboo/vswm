@@ -315,27 +315,38 @@ vswm_mon_dir(struct vswm *wm, const struct monitor *m, int dx, int dy)
 {
 	struct monitor *best = NULL;
 	int i, e, bestedge = 0;
+	int ccx = 2 * m->headx + m->headw;
+	int ccy = 2 * m->heady + m->headh;
 
 	for (i = 0; i < wm->nmons; i++) {
 		struct monitor *o = &wm->mons[i];
+		int ocx = 2 * o->headx + o->headw;
+		int ocy = 2 * o->heady + o->headh;
 
 		if (o == m) {
 			continue;
 		}
+		/* niri output_left/right/up/down_of: outputs whose center is
+		 * in the direction and whose perpendicular span overlaps,
+		 * nearest center distance first. */
 		if (dx) {
-			e = dx > 0 ? o->headx - (m->headx + m->headw)
-				: m->headx - (o->headx + o->headw);
-			if (e < 0 || o->heady >= m->heady + m->headh
+			if (dx > 0 ? ocx <= ccx : ocx >= ccx) {
+				continue;
+			}
+			if (o->heady >= m->heady + m->headh
 					|| o->heady + o->headh <= m->heady) {
 				continue;
 			}
+			e = abs(ocx - ccx);
 		} else {
-			e = dy > 0 ? o->heady - (m->heady + m->headh)
-				: m->heady - (o->heady + o->headh);
-			if (e < 0 || o->headx >= m->headx + m->headw
+			if (dy > 0 ? ocy <= ccy : ocy >= ccy) {
+				continue;
+			}
+			if (o->headx >= m->headx + m->headw
 					|| o->headx + o->headw <= m->headx) {
 				continue;
 			}
+			e = abs(ocy - ccy);
 		}
 		if (!best || e < bestedge) {
 			best = o;

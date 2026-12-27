@@ -236,7 +236,7 @@ vswm_update_state(const struct vswm *wm, struct client *c,
 	Atom outbuf[68], *out = outbuf, *old;
 	unsigned char *data = NULL;
 	unsigned long len = 0, outlen = 0, i;
-	bool foundfull = false, foundmax = false;
+	bool foundfull = false, foundv = false, foundh = false;
 
 	/* Avoid a synchronous XGetWindowProperty round-trip per window on
 	 * every arrange; propertynotify invalidates this cache on external
@@ -257,11 +257,15 @@ vswm_update_state(const struct vswm *wm, struct client *c,
 	for (i = 0; i < len; i++) {
 		if (old[i] == afull) {
 			foundfull = true;
-		} else if (old[i] == avmax || old[i] == ahmax) {
-			foundmax = true;
+		} else if (old[i] == avmax) {
+			foundv = true;
+		} else if (old[i] == ahmax) {
+			foundh = true;
 		}
 	}
-	if (foundfull == wantfull && foundmax == wantmax) {
+	if (foundfull == wantfull
+			&& ((wantmax && foundv && foundh)
+				|| (!wantmax && !foundv && !foundh))) {
 		goto done;
 	}
 	if (len + 3 > sizeof outbuf / sizeof outbuf[0]

@@ -95,7 +95,7 @@ restore_fs_view(struct client *c, struct monitor *m)
 		return;
 	}
 	ws = &m->ws[wsi];
-	if (!ws->view.valid) {
+	if (!ws->view.valid || ws->view.win != c) {
 		return;
 	}
 	scroll = ws->view.scroll;
@@ -130,8 +130,12 @@ vswm_set_float_state(struct vswm *wm, struct client *c, bool dorefresh)
 	}
 	ws = &m->ws[wsi];
 	if (!isfloat) {
+		bool active = (vswm_ws_focus(ws) == c);
 		bool wasfs = c->fullscreen;
 		bool wasmax = ws->col[colidx].maximized;
+		int prevselwin = 0, prevscroll = 0;
+		bool restoreprev = vswm_ws_prev_view(ws, colidx, c,
+			&prevselwin, &prevscroll);
 
 		if (c->fullscreen) {
 			clear_fs(wm, c);
@@ -144,16 +148,25 @@ vswm_set_float_state(struct vswm *wm, struct client *c, bool dorefresh)
 		}
 		/* niri toggle_window_floating / stored_or_default_tile_pos: a
 		 * first float uses a pos rule if present, otherwise render_pos
-		 * + (50, 50), clamped to the work area. */
-		if (!c->fw && c->cw > 0 && c->ch > 0) {
-			c->fw = vswm_border_outset(c->cw, c->bw);
-			c->fh = vswm_border_outset(c->ch, c->bw);
+		 * + (50, 50), clamped to the work area. A previously floating
+		 * window reuses its stored position fraction and floating
+		 * size. */
+		if (!c->fw) {
+			if (c->cw > 0 && c->ch > 0) {
+				c->fw = vswm_border_outset(c->cw, c->bw);
+				c->fh = vswm_border_outset(c->ch, c->bw);
+			}
 			if (wasfs || wasmax) {
-				/* A fullscreen or maximized tile fills the
-				 * work area; take the default floating size
-				 * before positioning and clamping. */
-				c->fw = (int)(m->w * wm->cfg.floatw_prop);
-				c->fh = (int)(m->h * wm->cfg.floath_prop);
+				/* niri requests (0, 0) for a fullscreen or
+				 * maximized tile without a saved floating size,
+				 * letting the client restore its last normal
+				 * size. */
+				if (c->reqw > 0) {
+					c->fw = c->reqw;
+				}
+				if (c->reqh > 0) {
+					c->fh = c->reqh;
+				}
 				vswm_fit_float_hints(wm, c);
 			}
 			if (c->hasfloatpos) {
@@ -163,27 +176,46 @@ vswm_set_float_state(struct vswm *wm, struct client *c, bool dorefresh)
 				c->fy = c->cy + 50;
 				vswm_clamp_float_box(c, m, c->fw, c->fh);
 			}
+		} else {
+			int w = vswm_float_dimension(wm, c->fw, c->minw,
+				c->maxw, m->w);
+			int h = vswm_float_dimension(wm, c->fh, c->minh,
+				c->maxh, m->h);
+
+			vswm_float_recompute(c, w, h);
 		}
 		vswm_ws_unlink(ws, colidx, c);
-		vswm_float_attach(ws, c, true);
+		if (restoreprev) {
+			vswm_ws_restore_prev(ws, colidx, prevselwin,
+				prevscroll);
+		}
+		vswm_float_attach(ws, c, active);
 	} else {
+		bool active = (vswm_ws_focus(ws) == c);
 		int fw = vswm_float_dimension(wm, c->fw, c->minw,
 			c->maxw, m->w);
+		int at = vswm_insert_after(ws);
 
 		vswm_float_detach(ws, c);
 		c->floating = false;
-		if (ws->n) {
+		if (active && ws->n) {
 			vswm_save_view(&ws->temp, c, ws->scroll,
 				ws->selwin);
-		} else {
+		} else if (active) {
 			vswm_clear_view(&ws->temp);
 		}
-		vswm_col_add(wm, ws, c, vswm_insert_after(ws));
+		if (active) {
+			/* niri activate_column clears view_offset_to_restore. */
+			vswm_clear_view(&ws->view);
+			vswm_col_add(wm, ws, c, at);
+		} else {
+			vswm_col_insert(wm, ws, c, at);
+		}
 		/* niri FloatingSpace::remove_tile: the new column is fixed to
 		 * the floating window's outer width and starts at automatic
 		 * height. */
 		if (fw > 0) {
-			ws->col[ws->sel].fixedw = fw;
+			ws->col[at].fixedw = fw;
 		}
 		vswm_client_tile(c);
 	}
@@ -352,6 +384,14 @@ sizing_enter(struct vswm *wm, struct sizing_ctx *s, struct client *c,
 	if ((wsi = vswm_ws_find(s->m, c, &s->colidx, NULL, &isfloat)) < 0) {
 		return false;
 	}
+	*wasnormal = !c->fullscreen && !vswm_client_is_maximized(c);
+	if (!isfloat && *wasnormal && c->cw > 0 && c->ch > 0) {
+		/* Remember the last normal tile size; a later toggle to
+		 * floating from fullscreen/maximized restores it like a
+		 * Wayland client answering a (0, 0) configure. */
+		c->reqw = vswm_border_outset(c->cw, c->bw);
+		c->reqh = vswm_border_outset(c->ch, c->bw);
+	}
 	if (isfloat) {
 		*restorefloat = true;
 		if (!tile_float(wm, c, s->m, &s->colidx)) {
@@ -360,8 +400,12 @@ sizing_enter(struct vswm *wm, struct sizing_ctx *s, struct client *c,
 	}
 	s->wsi = wsi;
 	s->ws = &s->m->ws[wsi];
-	*wasnormal = !c->fullscreen && !vswm_client_is_maximized(c);
-	save_fs_view(c, s->m);
+	/* niri saves view_offset_to_restore only on a normal -> non-normal
+	 * transition; maximized -> fullscreen and fullscreen -> maximized
+	 * keep the earlier saved offset. */
+	if (*wasnormal) {
+		save_fs_view(c, s->m);
+	}
 	fs_expel(wm, c, s->m);
 	return true;
 }

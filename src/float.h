@@ -23,7 +23,8 @@ void vswm_float_save_pos(struct client *c, const struct monitor *m,
 void vswm_float_clamp(struct client *c, const struct monitor *m,
 	int w, int h);
 void vswm_float_recompute(struct client *c, int w, int h);
-void vswm_center_float(struct client *c, const struct monitor *m);
+void vswm_center_float(const struct vswm *wm, struct client *c,
+	const struct monitor *m);
 void vswm_clamp_float_box(struct client *c, const struct monitor *m,
 	int w, int h);
 void vswm_apply_float_pos(const struct vswm *wm, struct client *c,

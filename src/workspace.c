@@ -135,14 +135,29 @@ transfer_col(struct workspace *srcws, struct monitor *dstmon,
 {
 	struct column col, *dstcol;
 	struct client *c;
-	int selwin, at;
+	int selwin, at, prevselwin = 0, prevscroll = 0;
+	bool restoreprev;
 
 	if (!srcws->n || (srcws->layer && srcws->ffocus)) {
 		return false;
 	}
+	restoreprev = srcws->sel > 0 && srcws->temp.valid
+		&& vswm_col_index(&srcws->col[srcws->sel],
+			srcws->temp.win) >= 0;
+	if (restoreprev) {
+		prevselwin = srcws->temp.selwin;
+		prevscroll = srcws->temp.scroll;
+	}
 	col = srcws->col[srcws->sel];
 	selwin = srcws->selwin;
+	at = srcws->sel;
 	vswm_ws_del_col(srcws, srcws->sel);
+	if (restoreprev) {
+		vswm_ws_restore_prev(srcws, at, prevselwin, prevscroll);
+	}
+	if (!srcws->n && srcws->floats) {
+		srcws->layer = 1;
+	}
 	vswm_clear_views(srcws);
 	/* niri add_column(None, ...): insert right after target's active
 	 * column. */
@@ -173,7 +188,17 @@ transfer_tile(const struct vswm *wm, struct workspace *srcws,
 	bool wasmax = col->maximized;
 	bool wasfw = col->fullwidth;
 
-	vswm_ws_unlink(srcws, colidx, c);
+	{
+		int prevselwin = 0, prevscroll = 0;
+		bool restoreprev = vswm_ws_prev_view(srcws, colidx, c,
+			&prevselwin, &prevscroll);
+
+		vswm_ws_unlink(srcws, colidx, c);
+		if (restoreprev) {
+			vswm_ws_restore_prev(srcws, colidx, prevselwin,
+				prevscroll);
+		}
+	}
 	c->mon = dstmon;
 	vswm_col_add(wm, dstws, c, vswm_insert_after(dstws));
 	vswm_col_set_sizing(wm, &dstws->col[dstws->sel], wprop, wfixed,
@@ -396,11 +421,37 @@ vswm_move_win(struct vswm *wm, const union arg *a)
 	}
 	if (ws->selwin + dir >= 0
 			&& ws->selwin + dir < vswm_col_count(col)) {
+		struct client **pp, *a, *b;
+
 		if (c->fullscreen) {
 			return;
 		}
-		vswm_col_unlink(col, c);
-		vswm_col_link(col, c, ws->selwin + dir);
+		/* Swap adjacent tiles in place like niri Column::move_down/
+		 * move_up: unlinking would reset the remaining tile's auto
+		 * height weight when the column had two windows. */
+		pp = &col->c;
+		if (dir > 0) {
+			while (*pp && *pp != c) {
+				pp = &(*pp)->next;
+			}
+			if (!*pp || !(*pp)->next) {
+				return;
+			}
+			a = *pp;
+			b = a->next;
+		} else {
+			while (*pp && (*pp)->next != c) {
+				pp = &(*pp)->next;
+			}
+			if (!*pp) {
+				return;
+			}
+			a = *pp;
+			b = c;
+		}
+		a->next = b->next;
+		b->next = a;
+		*pp = b;
 		ws->selwin += dir;
 		vswm_ws_clamp_sel(ws);
 		vswm_refresh(wm, m);

@@ -276,20 +276,29 @@ focus_float(struct vswm *wm, int dx, int dy)
 	struct workspace *ws;
 	struct client *f, *best = NULL;
 	long along, bestalong = 0;
-	int curx, cury;
+	int curx, cury, w, h;
 
 	if (!m || !(ws = &m->ws[m->curws])->layer || !ws->ffocus) {
 		return false;
 	}
-	curx = ws->ffocus->fx + ws->ffocus->fw / 2;
-	cury = ws->ffocus->fy + ws->ffocus->fh / 2;
+	w = vswm_float_dimension(wm, ws->ffocus->fw, ws->ffocus->minw,
+		ws->ffocus->maxw, m->w);
+	h = vswm_float_dimension(wm, ws->ffocus->fh, ws->ffocus->minh,
+		ws->ffocus->maxh, m->h);
+	curx = ws->ffocus->fx + w / 2;
+	cury = ws->ffocus->fy + h / 2;
 	for (f = ws->floats; f; f = f->next) {
-		int midx = f->fx + f->fw / 2;
-		int midy = f->fy + f->fh / 2;
+		int midx, midy;
 
 		if (f == ws->ffocus) {
 			continue;
 		}
+		w = vswm_float_dimension(wm, f->fw, f->minw, f->maxw,
+			m->w);
+		h = vswm_float_dimension(wm, f->fh, f->minh, f->maxh,
+			m->h);
+		midx = f->fx + w / 2;
+		midy = f->fy + h / 2;
 		/* niri focus_directional: minimum axial distance > 0. */
 		along = dx ? (long)(midx - curx) * dx
 			: (long)(midy - cury) * dy;

@@ -27,6 +27,10 @@ void vswm_col_add(const struct vswm *wm, struct workspace *ws,
 	struct client *c, int at);
 int vswm_insert_after(const struct workspace *ws);
 void vswm_ws_unlink(struct workspace *ws, int ci, struct client *c);
+bool vswm_ws_prev_view(const struct workspace *ws, int ci,
+	const struct client *c, int *selwin, int *scroll);
+void vswm_ws_restore_prev(struct workspace *ws, int ci, int selwin,
+	int scroll);
 int vswm_view_width(const struct vswm *wm, const struct monitor *m);
 int vswm_col_width(const struct vswm *wm, struct workspace *ws,
 	int i, struct monitor *m);

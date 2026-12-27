@@ -46,7 +46,8 @@ vswm_grab_binds(struct vswm *wm)
 	unsigned int mods[4];
 	size_t i, j;
 	KeyCode code;
-	bool deferbtn = vswm_im_active(wm) || wm->mouse.active;
+	bool deferbtn = vswm_im_active(wm) || wm->mouse.active
+		|| wm->mouse.client;
 
 	if (deferbtn) {
 		/* Ungrabbing an active cfg.mouse_move passive grab makes the
@@ -96,14 +97,16 @@ vswm_grab_binds(struct vswm *wm)
 		if (wm->cfg.mouse_move) {
 			XGrabButton(wm->dpy, wm->cfg.mouse_move,
 				wm->cfg.modkey | mods[j], wm->root, True,
-				PointerMotionMask | ButtonReleaseMask,
+				PointerMotionMask | ButtonReleaseMask
+				| ButtonPressMask,
 				GrabModeAsync, GrabModeAsync, None,
 				wm->movecursor);
 		}
 		if (wm->cfg.mouse_resize) {
 			XGrabButton(wm->dpy, wm->cfg.mouse_resize,
 				wm->cfg.modkey | mods[j], wm->root, True,
-				PointerMotionMask | ButtonReleaseMask,
+				PointerMotionMask | ButtonReleaseMask
+				| ButtonPressMask,
 				GrabModeAsync, GrabModeAsync, None,
 				wm->resizecursor);
 		}

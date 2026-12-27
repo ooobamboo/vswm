@@ -1,9 +1,8 @@
 /* client.c: client lifecycle, rules application and WM state sync.
  *
  * New tiled windows are inserted to the right of the focused column.
- * Dialogs, utilities, transients, windows with small maximum size hints and
- * fixed-height windows float instead. Clients setting XUrgencyHint get the
- * urgent border colour until focused.
+ * Transients and fixed-height windows float instead.
+ * Clients setting XUrgencyHint get the urgent border colour until focused.
  */
 #include <stdlib.h>
 
@@ -107,7 +106,7 @@ resolve_target(struct vswm *wm, struct client *c,
 	struct client *parent = NULL;
 	Window trans = None;
 	int wsi = -1, pws = -1, pcolidx = 0;
-	bool pisfloat = false, nextto = false, explicit = false;
+	bool pisfloat = false, nextto = false, explicitmon = false;
 
 	if (!XGetTransientForHint(wm->dpy, c->win, &trans)
 			|| trans == None || trans == c->win) {
@@ -122,20 +121,22 @@ resolve_target(struct vswm *wm, struct client *c,
 			&pisfloat);
 	}
 
-	/* niri send_initial_configure: an explicit open-on-workspace/output
-	 * rule chooses the output; otherwise a transient follows its parent. */
+	/* niri send_initial_configure: an explicit open-on-output rule
+	 * chooses the output; otherwise a transient follows its parent. An
+	 * open-on-workspace rule alone does not detach a dialog from its
+	 * parent's monitor/workspace because AddWindowTarget::NextTo wins
+	 * when the configured output is None or matches the parent. */
 	if (rr->openmon >= 1 && rr->openmon <= wm->nmons) {
 		m = &wm->mons[rr->openmon - 1];
-		explicit = true;
+		explicitmon = true;
 	}
 	if (rr->openws >= 1 && rr->openws <= m->nws) {
 		wsi = rr->openws - 1;
-		explicit = true;
 	} else {
 		wsi = m->curws;
 	}
 	if (parent && parent->mon && pws >= 0) {
-		if (!explicit) {
+		if (!explicitmon) {
 			m = parent->mon;
 			wsi = pws;
 		} else if (parent->mon == m) {
@@ -161,7 +162,7 @@ resolve_target(struct vswm *wm, struct client *c,
 
 void
 vswm_client_create(struct vswm *wm, Window w,
-	const XWindowAttributes *attrs, int wtype)
+	const XWindowAttributes *attrs)
 {
 	struct monitor *m = wm->selmon ? wm->selmon : &wm->mons[0];
 	struct workspace *ws;
@@ -186,6 +187,8 @@ vswm_client_create(struct vswm *wm, Window w,
 	}
 	c->win = w;
 	c->mon = m;
+	c->reqw = vswm_border_outset(attrs->width, wm->cfg.border);
+	c->reqh = vswm_border_outset(attrs->height, wm->cfg.border);
 	c->desktop = -1;
 	c->bordercol = (unsigned long)-1;
 	c->hidden = true;
@@ -222,7 +225,8 @@ vswm_client_create(struct vswm *wm, Window w,
 	if (rr.openfullscreen != RULE_UNSET) {
 		c->fullscreen = (rr.openfullscreen == RULE_ON);
 	}
-	wantmax = hasmax && rr.openmaximized != RULE_OFF;
+	wantmax = rr.openmaximized_to_edges == RULE_ON
+		|| (hasmax && rr.openmaximized_to_edges != RULE_OFF);
 
 	/* Target workspace: a transient follows its parent when no rule output
 	 * differs, like niri's AddWindowTarget::NextTo. */
@@ -257,19 +261,19 @@ vswm_client_create(struct vswm *wm, Window w,
 	if (rr.openfloating != RULE_UNSET) {
 		isfloat = (rr.openfloating == RULE_ON);
 	} else {
-		isfloat = vswm_should_float(wm, c, wtype);
+		isfloat = vswm_should_float(c);
 	}
 	c->restoretofloat = isfloat;
-	if (c->fullscreen || wantmax || rr.openmaximized == RULE_ON) {
+	if (c->fullscreen || wantmax) {
 		isfloat = false;
 	}
 
 	if (isfloat) {
 		c->heightweight = 1.0;
-		c->fw = vswm_rule_size_dim(rr.defaultcolw, m->w,
-			vswm_border_outset(attrs->width, wm->cfg.border));
-		c->fh = vswm_rule_size_dim(rr.defaultwinh, m->h,
-			vswm_border_outset(attrs->height, wm->cfg.border));
+		c->fw = vswm_rule_size_dim(wm, rr.defaultcolw, m->w,
+			c->reqw);
+		c->fh = vswm_rule_size_dim(wm, rr.defaultwinh, m->h,
+			c->reqh);
 		vswm_place_opened_float(wm, c, m, ws, parent, nextto,
 			pisfloat, focus);
 	} else {
@@ -305,10 +309,11 @@ vswm_client_create(struct vswm *wm, Window w,
 			ws->layer = oldlayer;
 			vswm_ws_clamp_sel(ws);
 		}
-		vswm_apply_tiled_rules(wm, col, c, &rr);
-		/* Keep pending maximized even while fullscreen, like niri:
-		 * unfullscreening then becomes maximized. */
-		if (wantmax) {
+		vswm_apply_tiled_rules(wm, m, col, c, &rr, wantmax);
+		/* niri compositor.rs re-applies set_maximized after add_window
+		 * when a fullscreen window also requested maximized-to-edges
+		 * (the initial configure can only carry one state). */
+		if (c->fullscreen && wantmax) {
 			col->maximized = true;
 		}
 	}
@@ -423,7 +428,7 @@ vswm_client_destroy(struct vswm *wm, struct client *c, bool destroyed)
 				&ws->col[colidx]) == 1;
 			int restoretemp = colgone && colidx > 0
 				&& ws->temp.valid && ws->temp.win == c
-				&& wassel && colidx == ws->sel;
+				&& colidx == ws->sel;
 			int tempselwin = ws->temp.selwin;
 			int tempscroll = ws->temp.scroll;
 			int removedw = (colgone && colidx < ws->sel)
@@ -453,7 +458,6 @@ vswm_client_destroy(struct vswm *wm, struct client *c, bool destroyed)
 						vswm_max_int(0, nwin - 1));
 					vswm_ws_clamp_sel(ws);
 				}
-				ws->layer = 0;
 				ws->scroll = tempscroll;
 			} else if (removedw) {
 				/* Left column closed: shift the view left

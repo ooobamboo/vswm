@@ -34,13 +34,6 @@ gap 0
 border 2
 fs_border 0
 colw_prop 0.5
-mincolw 96
-minwin 32
-floatw_prop 0.5
-floath_prop 0.6
-minfloat 32
-autofloat_maxw 600
-autofloat_maxh 400
 resize_prop 0.10
 move_step 32
 cross_edge yes
@@ -196,13 +189,16 @@ mousebind Mod+Button9 stepws 1 cooldown=100
 # ---------------------------------------------------------------------------
 # Window rules (checked in order; later matching rows override earlier fields)
 #   rule [class="regex"] [title="regex"] [float|tiled|fullscreen|no_fullscreen|
-#        maximized|no_maximized|focus|no_focus] [ws=1] [mon=1]
-#        [width=W] [height=H] [pos="anchor x y"]
+#        maximized|no_maximized|maximized_to_edges|no_maximized_to_edges|
+#        focus|no_focus] [ws=1] [mon=1] [width=W] [height=H]
+#        [pos="anchor x y"]
 #
 # class/title are POSIX ERE matched anywhere (class checks WM_CLASS instance
 # or class, title checks _NET_WM_NAME / WM_NAME).
 # ws and mon are 1-based (0 or omitted = current monitor/workspace).
-# width/height: 0 default, -1 auto, (0,1] share of work area, >1 pixels.
+# width/height: 0 default, -1 client's own size, (0,1] share of work area,
+#               >1 pixels. maximized = full-width column (niri
+#               open-maximized); maximized_to_edges = maximized to edges.
 # pos anchor: top-left, top-right, bottom-left, bottom-right, top, bottom,
 #             left, right (followed by x and y pixel offsets).
 # ---------------------------------------------------------------------------

@@ -101,6 +101,7 @@ im_clear_drag(struct imove_state *im)
 	im->due = 0;
 	im->tick_us = 0;
 	im->stack_dirty = false;
+	im->dropfloat = false;
 }
 
 /* niri INTERACTIVE_MOVE_ALPHA = 0.75: fade the dragged tile while lifted so
@@ -261,7 +262,9 @@ place_dragged_frame(struct vswm *wm)
 {
 	struct imove_state *im = &wm->imove;
 	struct client *c = im->c;
-	int wx, wy;
+	int wx, wy, bw, innerw, innerh;
+	XWindowChanges fchg = {0}, cchg = {0};
+	unsigned int fmask = 0, cmask = 0;
 
 	if (!c) {
 		return;
@@ -271,18 +274,40 @@ place_dragged_frame(struct vswm *wm)
 	if (c->hidden) {
 		vswm_set_visible(wm, c, true);
 	}
-	/* Edge auto-scroll ticks move the tiled columns, not the dragged frame;
-	 * skip the X request when the frame is already at the pointer position.
-	 */
-	if (c->gx != wx || c->gy != wy) {
-		XMoveWindow(wm->dpy, c->frame, wx, wy);
+	/* Keep the dragged tile at its full unclipped size (niri renders the
+	 * interactively moved tile uncropped), not the clipped frame size
+	 * that may have been used while it sat at the screen edge. */
+	if (c->gx != wx || c->gy != wy || c->gw != im->ow
+			|| c->gh != im->oh) {
+		fchg.x = wx;
+		fchg.y = wy;
+		fchg.width = im->ow;
+		fchg.height = im->oh;
+		fmask = CWX | CWY | CWWidth | CWHeight;
+		XConfigureWindow(wm->dpy, c->frame, fmask, &fchg);
+		c->gx = wx;
+		c->gy = wy;
+		c->gw = im->ow;
+		c->gh = im->oh;
 	}
-	c->cx = wx + (c->cx - c->gx);
-	c->cy = wy + (c->cy - c->gy);
-	c->gx = wx;
-	c->gy = wy;
-	c->gw = im->ow;
-	c->gh = im->oh;
+	bw = c->bw >= 0 ? c->bw : wm->cfg.border;
+	innerw = vswm_max_int(1, vswm_border_inset(im->ow, bw));
+	innerh = vswm_max_int(1, vswm_border_inset(im->oh, bw));
+	if (c->cx != wx || c->cy != wy || c->cw != innerw
+			|| c->ch != innerh || c->bw != bw) {
+		cchg.x = 0;
+		cchg.y = 0;
+		cchg.width = innerw;
+		cchg.height = innerh;
+		cchg.border_width = bw;
+		cmask = CWX | CWY | CWWidth | CWHeight | CWBorderWidth;
+		XConfigureWindow(wm->dpy, c->win, cmask, &cchg);
+		c->cx = wx;
+		c->cy = wy;
+		c->cw = innerw;
+		c->ch = innerh;
+		c->bw = bw;
+	}
 }
 
 static struct monitor *
@@ -480,7 +505,7 @@ im_render_frame(struct vswm *wm)
 	struct monitor *tm = mon_at_point(wm, im->curx, im->cury);
 
 	if (!tm) {
-		tm = im->c ? im->c->mon : im->tmon;
+		tm = im->tmon ? im->tmon : (im->c ? im->c->mon : NULL);
 	}
 	im->tmon = tm;
 	if (!tm || !im->c) {
@@ -489,7 +514,11 @@ im_render_frame(struct vswm *wm)
 	/* arrange() without ensurevisible(): auto-scroll must not snap back to
 	 * the focused column while dragging. */
 	vswm_arrange(wm, tm);
-	compute_insert_position(wm, &tm->ws[tm->curws], tm);
+	if (im->dropfloat) {
+		im->hinton = false;
+	} else {
+		compute_insert_position(wm, &tm->ws[tm->curws], tm);
+	}
 	place_dragged_frame(wm);
 	if (im->hinton) {
 		hint_show(wm, im->hx, im->hy, im->hw, im->hh);
@@ -567,6 +596,12 @@ im_autoscroll_update(struct vswm *wm, int apply_now)
 	int i;
 
 	if (!tm || im->state != IM_MOVING) {
+		return;
+	}
+	if (im->dropfloat) {
+		im->inzone = false;
+		im->zone_since = 0;
+		im->due = 0;
 		return;
 	}
 	ws = &tm->ws[tm->curws];
@@ -649,8 +684,7 @@ vswm_im_start(struct vswm *wm, struct client *c, XButtonEvent *e)
 {
 	struct imove_state *im = &wm->imove;
 	struct monitor *m;
-	XWindowAttributes fa;
-	int wsi, fps;
+	int wsi, fps, bw, ow, oh;
 
 	if (im->state != IM_IDLE || !c || c->floating) {
 		return 0;
@@ -660,8 +694,10 @@ vswm_im_start(struct vswm *wm, struct client *c, XButtonEvent *e)
 			!= m->curws) {
 		return 0;
 	}
-	if (!XGetWindowAttributes(wm->dpy, c->frame, &fa)
-			|| fa.width < 1 || fa.height < 1) {
+	bw = c->bw >= 0 ? c->bw : wm->cfg.border;
+	ow = vswm_border_outset(c->cw, bw);
+	oh = vswm_border_outset(c->ch, bw);
+	if (c->cw < 1 || c->ch < 1 || ow < 1 || oh < 1) {
 		return 0;
 	}
 
@@ -673,12 +709,12 @@ vswm_im_start(struct vswm *wm, struct client *c, XButtonEvent *e)
 	im->srcwsi = wsi;
 	im->startx = im->curx = e->x_root;
 	im->starty = im->cury = e->y_root;
-	im->ow = fa.width;
-	im->oh = fa.height;
+	im->ow = ow;
+	im->oh = oh;
 	im->rx = vswm_clamp_double(
-		(e->x_root - fa.x) / (double)fa.width, 0.0, 1.0);
+		(e->x_root - c->cx) / (double)ow, 0.0, 1.0);
 	im->ry = vswm_clamp_double(
-		(e->y_root - fa.y) / (double)fa.height, 0.0, 1.0);
+		(e->y_root - c->cy) / (double)oh, 0.0, 1.0);
 	fps = vswm_clamp_int(wm->cfg.drag_scroll_fps, 1, 1000);
 	im->tick_us = 1000000u / (uint64_t)fps;
 	if (im->tick_us < 1000u) {
@@ -728,6 +764,16 @@ im_lift(struct vswm *wm)
 	}
 	im->srcmon = m;
 	im->srcwsi = wsi;
+	/* A window that unfullscreened/unmaximized into floating (niri
+	 * restore_to_floating) is dragged as a floating window and dropped
+	 * floating at the pointer. */
+	im->dropfloat = isfloat;
+	{
+		int bw = c->bw >= 0 ? c->bw : wm->cfg.border;
+
+		im->ow = vswm_max_int(1, vswm_border_outset(c->cw, bw));
+		im->oh = vswm_max_int(1, vswm_border_outset(c->ch, bw));
+	}
 	if (isfloat) {
 		vswm_float_detach(ws, c);
 	} else {
@@ -741,13 +787,55 @@ im_lift(struct vswm *wm)
 	c->mon = m;
 	im->state = IM_MOVING;
 	im->stack_dirty = true;
-	im_opacity(wm, c, true);
+	im_opacity(wm, c, !im->dropfloat);
 
 	/* Keep scroll where it is (locked view during drag, like niri's
 	 * dnd_scroll_gesture_begin); update focus/borders without fitscroll. */
 	vswm_arrange(wm, m);
 	vswm_sync_map(wm, m);
 	vswm_apply_focus(wm, m);
+	im_render_frame(wm);
+}
+
+void
+vswm_im_button_press(struct vswm *wm, unsigned int button)
+{
+	struct imove_state *im = &wm->imove;
+	unsigned int other;
+
+	if (im->state != IM_MOVING || !im->c) {
+		return;
+	}
+	/* niri MoveGrab: the opposite mouse button toggles floating while
+	 * dragging (left <-> right). */
+	other = im->button == wm->cfg.mouse_move
+		? wm->cfg.mouse_resize : wm->cfg.mouse_move;
+	if (!other || button != other || button == im->button) {
+		return;
+	}
+	im->dropfloat = !im->dropfloat;
+	if (im->dropfloat) {
+		struct monitor *m = im->tmon ? im->tmon : im->c->mon;
+
+		/* Restore the saved floating size when toggling to floating
+		 * (niri request_size_once(floating_window_size)). */
+		if (im->c->fw && m) {
+			vswm_fit_float_hints(wm, im->c);
+			im->ow = vswm_max_int(1, vswm_float_dimension(wm,
+				im->c->fw, im->c->minw, im->c->maxw, m->w));
+			im->oh = vswm_max_int(1, vswm_float_dimension(wm,
+				im->c->fh, im->c->minh, im->c->maxh, m->h));
+		}
+		im->hinton = false;
+		im->inzone = false;
+		im->zone_since = 0;
+		im->due = 0;
+		hint_hide(wm);
+		im_opacity(wm, im->c, false);
+	} else {
+		im_opacity(wm, im->c, true);
+		im->stack_dirty = true;
+	}
 	im_render_frame(wm);
 }
 
@@ -859,6 +947,43 @@ vswm_im_button_release(struct vswm *wm, int rx, int ry,
 	lws = vswm_clamp_int(lws, 0, vswm_max_int(0, tm->nws - 1));
 	dstws = &tm->ws[lws];
 
+	if (im->dropfloat) {
+		int w, h, wx, wy;
+
+		if (!c->fw) {
+			c->fw = vswm_max_int(1, im->ow);
+		}
+		if (!c->fh) {
+			c->fh = vswm_max_int(1, im->oh);
+		}
+		vswm_fit_float_hints(wm, c);
+		w = vswm_float_dimension(wm, c->fw, c->minw, c->maxw,
+			tm->w);
+		h = vswm_float_dimension(wm, c->fh, c->minh, c->maxh,
+			tm->h);
+		wx = im->curx - vswm_roundi(im->rx * w);
+		wy = im->cury - vswm_roundi(im->ry * h);
+		c->mon = tm;
+		c->floating = true;
+		c->fullscreen = false;
+		c->restoretofloat = true;
+		vswm_client_tile(c);
+		c->fx = wx;
+		c->fy = wy;
+		vswm_float_save_pos(c, tm, wx, wy);
+		vswm_float_recompute(c, w, h);
+		vswm_float_attach(dstws, c, true);
+		dstws->layer = 1;
+		im_reset(wm);
+		if (sm && sm != tm) {
+			vswm_rearrange(wm, sm);
+		}
+		wm->selmon = tm;
+		vswm_refresh(wm, tm);
+		vswm_publish_desktops(wm);
+		return;
+	}
+
 	if (im->poskind == IM_INCOL && dstws->n > 0) {
 		struct column *col;
 		int ci = vswm_clamp_int(im->p1, 0, dstws->n - 1);
@@ -911,7 +1036,8 @@ vswm_im_timeout_us(const struct vswm *wm)
 	const struct imove_state *im = &wm->imove;
 	uint64_t now, diff;
 
-	if (im->state == IM_MOVING && im->inzone && im->due) {
+	if (im->state == IM_MOVING && !im->dropfloat && im->inzone
+			&& im->due) {
 		now = vswm_now_us();
 		if (im->due <= now) {
 			return 0;

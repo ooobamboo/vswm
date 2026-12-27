@@ -36,9 +36,10 @@ static void drag_update(struct vswm *wm, int rx, int ry);
 void
 vswm_grab_client_buttons(const struct vswm *wm, Window w)
 {
-	/* dwm semantics: any button focuses (wheel included); replay press. */
+	/* Click buttons focus and replay the press. Wheel buttons (4-7) do
+	 * not change focus, matching niri's pointer axis handling. */
 	static const unsigned int btns[] = {
-		Button1, Button2, Button3, Button4, Button5,
+		Button1, Button2, Button3, BUTTON_8, BUTTON_9,
 	};
 	unsigned int mods[4];
 	size_t i, j;
@@ -56,10 +57,13 @@ vswm_grab_client_buttons(const struct vswm *wm, Window w)
 static int
 edge_at(int pos, int start, int len)
 {
-	if (pos - start < len / 3) {
+	int rel = pos - start;
+
+	/* niri resize_edges_under: first/last third of the tile. */
+	if (rel * 3 < len) {
 		return -1;
 	}
-	if (pos - start > len - len / 3) {
+	if (rel * 3 > 2 * len) {
 		return 1;
 	}
 	return 0;
@@ -80,7 +84,7 @@ drag_start(struct vswm *wm, struct client *c, XButtonEvent *e)
 		vswm_set_float_state(wm, c, true);
 		return;
 	}
-	if (wm->mouse.active) {
+	if (wm->mouse.active || wm->mouse.client) {
 		return;
 	}
 	wm->mouse.moving = (e->button == wm->cfg.mouse_move);
@@ -100,16 +104,24 @@ drag_start(struct vswm *wm, struct client *c, XButtonEvent *e)
 			return;
 		}
 		col = &ws->col[ws->sel];
+		/* niri interactive_resize_begin refuses non-normal sizing
+		 * modes (fullscreen / maximized-to-edges). */
+		if (col->maximized) {
+			return;
+		}
 	}
-	wm->mouse.client = c;
 	wm->mouse.startx = e->x_root;
 	wm->mouse.starty = e->y_root;
-	wm->mouse.edgedx = edge_at(e->x_root, c->gx, c->gw);
-	wm->mouse.edgedy = edge_at(e->y_root, c->gy, c->gh);
+	wm->mouse.edgedx = edge_at(e->x_root, c->cx,
+		vswm_border_outset(c->cw, c->bw));
+	wm->mouse.edgedy = edge_at(e->y_root, c->cy,
+		vswm_border_outset(c->ch, c->bw));
 	if (!wm->mouse.moving && !wm->mouse.edgedx && !wm->mouse.edgedy) {
-		wm->mouse.edgedx = 1;
-		wm->mouse.edgedy = 1;
+		/* niri starts no interactive resize when the pointer is in
+		 * the middle third of both axes. */
+		return;
 	}
+	wm->mouse.client = c;
 
 	if (c->floating) {
 		wm->mouse.floatx = c->fx;
@@ -129,7 +141,9 @@ drag_start(struct vswm *wm, struct client *c, XButtonEvent *e)
 			wm->mouse.edgedy = 0;
 		}
 	}
-	wm->mouse.active = true;
+	/* niri MoveGrab uses the drag_start_px threshold for floating moves
+	 * too; keep the press pending until the pointer moves far enough. */
+	wm->mouse.active = !(wm->mouse.moving && c->floating);
 }
 
 static void
@@ -139,7 +153,18 @@ drag_update(struct vswm *wm, int rx, int ry)
 	int dx, dy;
 
 	if (!wm->mouse.active) {
-		return;
+		long ddx, ddy, th;
+
+		if (!wm->mouse.moving || !wm->mouse.client) {
+			return;
+		}
+		ddx = rx - wm->mouse.startx;
+		ddy = ry - wm->mouse.starty;
+		th = wm->cfg.drag_start_px;
+		if (ddx * ddx + ddy * ddy < th * th) {
+			return;
+		}
+		wm->mouse.active = true;
 	}
 	m = wm->mouse.client->mon;
 	dx = rx - wm->mouse.startx;
@@ -220,6 +245,10 @@ vswm_mouse_event(struct vswm *wm, XEvent *e)
 	case ButtonPress:
 		wm->lastinput = e->xbutton.time;
 		if (vswm_im_active(wm)) {
+			vswm_im_button_press(wm, e->xbutton.button);
+			break;
+		}
+		if (wm->mouse.active || wm->mouse.client) {
 			break;
 		}
 		/* Configured mouse button / wheel binds (niri WheelScroll /
@@ -266,7 +295,8 @@ vswm_mouse_event(struct vswm *wm, XEvent *e)
 		}
 		break;
 	case MotionNotify:
-		if (vswm_im_active(wm) || wm->mouse.active) {
+		if (vswm_im_active(wm) || wm->mouse.active
+				|| (wm->mouse.client && wm->mouse.moving)) {
 			XEvent next;
 			int rx = e->xmotion.x_root;
 			int ry = e->xmotion.y_root;
@@ -291,7 +321,7 @@ vswm_mouse_event(struct vswm *wm, XEvent *e)
 				e->xbutton.y_root, e->xbutton.button);
 			break;
 		}
-		if (wm->mouse.active
+		if (wm->mouse.client
 				&& (e->xbutton.button
 					== wm->cfg.mouse_resize
 				|| e->xbutton.button == wm->cfg.mouse_move)) {

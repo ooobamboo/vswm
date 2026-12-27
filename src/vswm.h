@@ -61,10 +61,7 @@ struct button_bind {
 struct cfg {
 	unsigned int modkey;
 	int gap, border, fs_border;
-	double floatw_prop, floath_prop;
-	int autofloat_maxw, autofloat_maxh;
 	double colw_prop;
-	int minfloat, mincolw, minwin;
 	double resize_prop;
 	bool cross_edge;
 	int move_step;
@@ -108,6 +105,8 @@ enum {
 	RULE_NO_MAXIMIZED = 1 << 5,
 	RULE_FOCUS = 1 << 6,
 	RULE_NO_FOCUS = 1 << 7,
+	RULE_MAXIMIZED_TO_EDGES = 1 << 8,
+	RULE_NO_MAXIMIZED_TO_EDGES = 1 << 9,
 };
 
 struct rule_size {
@@ -147,6 +146,7 @@ struct win_id {
 struct resolved_rules {
 	/* Tri-state rules: RULE_UNSET / RULE_OFF / RULE_ON. */
 	int openfloating, openfullscreen, openmaximized, openfocused;
+	int openmaximized_to_edges;
 	int openws, openmon;
 	struct rule_size defaultcolw, defaultwinh;
 	bool hasfloatpos;
@@ -163,6 +163,7 @@ struct client {
 	bool floating, fullscreen, hidden, takefocus, takeinput, urgent;
 	bool restoretofloat;	/* niri tile.restore_to_floating */
 	int fx, fy, fw, fh;	/* logical float box (outer) */
+	int reqw, reqh;		/* preferred/last normal outer size */
 	double fposx, fposy;	/* float position as fraction of work area */
 	int minw, minh, maxw, maxh;
 	bool hasfloatpos;
@@ -261,6 +262,7 @@ struct imove_state {
 	uint64_t lasttick, due;	/* last auto-scroll step and next due us */
 	uint64_t tick_us;	/* auto-scroll frame period */
 	bool stack_dirty;	/* re-raise frame / re-stack hint */
+	bool dropfloat;		/* drop as floating (niri toggle in move) */
 	Window hintwin;
 	Colormap hintcmap;
 	bool hintcreated, hintmapped;

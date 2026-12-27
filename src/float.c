@@ -22,14 +22,14 @@ static void center_float_over(const struct vswm *wm, struct client *c,
 static int
 fit_dim(const struct vswm *wm, int v, int minh, int maxh)
 {
-	if (minh) {
-		v = vswm_max_int(v,
-			vswm_border_outset(minh, wm->cfg.border));
-	}
-	v = vswm_max_int(v, wm->cfg.minfloat);
+	v = vswm_max_int(v, vswm_border_outset(1, wm->cfg.border));
 	if (maxh) {
 		v = vswm_min_int(v,
 			vswm_border_outset(maxh, wm->cfg.border));
+	}
+	if (minh) {
+		v = vswm_max_int(v,
+			vswm_border_outset(minh, wm->cfg.border));
 	}
 	return v;
 }
@@ -221,7 +221,7 @@ vswm_raise_floats(struct vswm *wm, struct monitor *m)
 	struct workspace *ws;
 	struct client *c;
 	Window buf[128], *stack = buf;
-	int i, n = 0;
+	int i, k, n = 0;
 
 	if (!m) {
 		return;
@@ -251,6 +251,14 @@ vswm_raise_floats(struct vswm *wm, struct monitor *m)
 	if (stack != buf) {
 		free(stack);
 	}
+	/* EWMH docks act like niri's top layer-shell: keep them above the
+	 * normal (tiling and floating) window layer; fullscreen still covers
+	 * them (sync_map unmaps overlapping docks first). */
+	for (k = 0; k < (int)wm->ndockwins; k++) {
+		if (!wm->dockwins[k].hidden) {
+			XRaiseWindow(wm->dpy, wm->dockwins[k].w);
+		}
+	}
 	if (wm->sel && wm->sel->mon == m && wm->sel->fullscreen) {
 		XRaiseWindow(wm->dpy, wm->sel->frame);
 	}
@@ -262,16 +270,15 @@ vswm_float_dimension(const struct vswm *wm, int size, int minhint,
 {
 	int dim = vswm_min_int(size, avail);
 
-	if (minhint
-			&& dim < vswm_border_outset(minhint, wm->cfg.border)) {
-		dim = vswm_min_int(
-			vswm_border_outset(minhint, wm->cfg.border), avail);
-	}
 	if (maxhint) {
 		dim = vswm_min_int(dim,
 			vswm_border_outset(maxhint, wm->cfg.border));
 	}
-	return dim;
+	if (minhint) {
+		dim = vswm_max_int(dim,
+			vswm_border_outset(minhint, wm->cfg.border));
+	}
+	return vswm_min_int(dim, avail);
 }
 
 static int
@@ -332,13 +339,17 @@ vswm_float_recompute(struct client *c, int w, int h)
 }
 
 void
-vswm_center_float(struct client *c, const struct monitor *m)
+vswm_center_float(const struct vswm *wm, struct client *c,
+	const struct monitor *m)
 {
+	int w = vswm_float_dimension(wm, c->fw, c->minw, c->maxw, m->w);
+	int h = vswm_float_dimension(wm, c->fh, c->minh, c->maxh, m->h);
+
 	/* niri center_preferring_top_left_in_area: an oversized float is
 	 * left-aligned at the work area's top-left instead of hanging off it.
 	 */
-	c->fx = m->x + vswm_max_int(0, (m->w - c->fw) / 2);
-	c->fy = m->y + vswm_max_int(0, (m->h - c->fh) / 2);
+	c->fx = m->x + vswm_max_int(0, (m->w - w) / 2);
+	c->fy = m->y + vswm_max_int(0, (m->h - h) / 2);
 	vswm_float_save_pos(c, m, c->fx, c->fy);
 }
 
@@ -357,7 +368,7 @@ center_float_over(const struct vswm *wm, struct client *c,
 	int pw, ph, w, h;
 
 	if (!parent || parent->cw <= 0 || parent->ch <= 0) {
-		vswm_center_float(c, m);
+		vswm_center_float(wm, c, m);
 		return;
 	}
 	pw = vswm_border_outset(parent->cw, parent->bw);
@@ -377,13 +388,15 @@ vswm_apply_float_pos(const struct vswm *wm, struct client *c,
 		/ sizeof wm->float_anchors[0]);
 	int rel = (c->floatrel >= 0 && c->floatrel < n)
 		? c->floatrel : 0;
-	int x = align_pos(m->x, m->w, c->fw, c->floatx,
+	int w = vswm_float_dimension(wm, c->fw, c->minw, c->maxw, m->w);
+	int h = vswm_float_dimension(wm, c->fh, c->minh, c->maxh, m->h);
+	int x = align_pos(m->x, m->w, w, c->floatx,
 		wm->float_anchors[rel].hx);
-	int y = align_pos(m->y, m->h, c->fh, c->floaty,
+	int y = align_pos(m->y, m->h, h, c->floaty,
 		wm->float_anchors[rel].hy);
 
 	vswm_float_save_pos(c, m, x, y);
-	vswm_float_recompute(c, c->fw, c->fh);
+	vswm_float_recompute(c, w, h);
 }
 
 void
@@ -394,7 +407,7 @@ vswm_place_float_init(const struct vswm *wm, struct client *c,
 	if (c->hasfloatpos) {
 		vswm_apply_float_pos(wm, c, m);
 	} else {
-		vswm_center_float(c, m);
+		vswm_center_float(wm, c, m);
 	}
 }
 
@@ -412,12 +425,11 @@ vswm_place_opened_float(const struct vswm *wm, struct client *c,
 		ws->layer = 1;
 	}
 	if (nextto && parent) {
+		/* niri NextTo sets tile.floating_pos to the parent-centered
+		 * position before add_tile, so a default_floating_position
+		 * rule is not used for dialogs/children. */
 		vswm_fit_float_hints(wm, c);
-		if (c->hasfloatpos) {
-			vswm_apply_float_pos(wm, c, m);
-		} else {
-			center_float_over(wm, c, m, parent);
-		}
+		center_float_over(wm, c, m, parent);
 	} else {
 		vswm_place_float_init(wm, c, m);
 	}

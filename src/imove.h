@@ -11,6 +11,7 @@ struct vswm;
 
 int vswm_im_start(struct vswm *wm, struct client *c, XButtonEvent *e);
 void vswm_im_motion(struct vswm *wm, int rx, int ry);
+void vswm_im_button_press(struct vswm *wm, unsigned int button);
 void vswm_im_button_release(struct vswm *wm, int rx, int ry,
 	unsigned int button);
 bool vswm_im_active(const struct vswm *wm);

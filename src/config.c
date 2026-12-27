@@ -497,10 +497,7 @@ defaults_build(struct vswm *wm, struct cand *cd)
 	static const struct cfg def = {
 		.modkey = Mod4Mask,
 		.gap = 0, .border = 2, .fs_border = 0,
-		.floatw_prop = 0.5, .floath_prop = 0.6,
-		.autofloat_maxw = 600, .autofloat_maxh = 400,
-		.colw_prop = 0.5, .minfloat = 32, .mincolw = 96,
-		.minwin = 32, .resize_prop = 0.10, .cross_edge = true,
+		.colw_prop = 0.5, .resize_prop = 0.10, .cross_edge = true,
 		.move_step = 32, .mouse_float = Button2,
 		.mouse_move = Button1, .mouse_resize = Button3,
 		.drag_start_px = 8, .hint_color = "#7fc8ff",
@@ -1051,37 +1048,9 @@ parse_scalar(struct vswm *wm, struct cand *cd, const char *key_in,
 	if (!strcmp(key, "fs_border")) {
 		return parse_int_field(val, 0, 100, &cd->c.fs_border);
 	}
-	if (!strcmp(key, "floatw_prop")) {
-		return parse_dbl_field(val, 0.05, 1.0,
-			&cd->c.floatw_prop);
-	}
-	if (!strcmp(key, "floath_prop")) {
-		return parse_dbl_field(val, 0.05, 1.0,
-			&cd->c.floath_prop);
-	}
-	if (!strcmp(key, "autofloat_maxw")) {
-		return parse_int_field(val, 1, 100000,
-			&cd->c.autofloat_maxw);
-	}
-	if (!strcmp(key, "autofloat_maxh")) {
-		return parse_int_field(val, 1, 100000,
-			&cd->c.autofloat_maxh);
-	}
 	if (!strcmp(key, "colw_prop")) {
 		return parse_dbl_field(val, 0.05, 1.0,
 			&cd->c.colw_prop);
-	}
-	if (!strcmp(key, "minfloat")) {
-		return parse_int_field(val, 1, 10000,
-			&cd->c.minfloat);
-	}
-	if (!strcmp(key, "mincolw")) {
-		return parse_int_field(val, 1, 100000,
-			&cd->c.mincolw);
-	}
-	if (!strcmp(key, "minwin")) {
-		return parse_int_field(val, 1, 100000,
-			&cd->c.minwin);
 	}
 	if (!strcmp(key, "resize_prop")) {
 		return parse_dbl_field(val, 0.001, 1.0,
@@ -1289,6 +1258,8 @@ parse_rule_line(struct vswm *wm, struct cand *cd, char **tok, int nt)
 		{ "no_fullscreen", RULE_NO_FULLSCREEN },
 		{ "maximized", RULE_MAXIMIZED },
 		{ "no_maximized", RULE_NO_MAXIMIZED },
+		{ "maximized_to_edges", RULE_MAXIMIZED_TO_EDGES },
+		{ "no_maximized_to_edges", RULE_NO_MAXIMIZED_TO_EDGES },
 		{ "focus", RULE_FOCUS },
 		{ "no_focus", RULE_NO_FOCUS },
 	};
@@ -1622,11 +1593,32 @@ load_candidate(struct vswm *wm, bool initial)
 	if (wm->config.wm_ready) {
 		struct client *c;
 		struct monitor *selmon = wm->selmon;
-		int i;
+		int i, db;
 
 		vswm_grab_binds(wm);
 		vswm_im_style_reset(wm);
+		/* Stored float/fixed sizes are outer tile sizes; keep the
+		 * client window size unchanged when border width changes, like
+		 * niri window size + new border. */
+		db = 2 * (wm->cfg.border - old_cfg.border);
 		for (c = wm->clients; c; c = c->allnext) {
+			if (db) {
+				if (c->fw) {
+					c->fw += db;
+				}
+				if (c->fh) {
+					c->fh += db;
+				}
+				if (c->fixedh) {
+					c->fixedh += db;
+				}
+				if (c->reqw) {
+					c->reqw += db;
+				}
+				if (c->reqh) {
+					c->reqh += db;
+				}
+			}
 			c->bordercol = ~0UL;
 			vswm_set_border(wm, c);
 		}

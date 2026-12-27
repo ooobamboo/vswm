@@ -23,6 +23,7 @@ configure_request(struct vswm *wm, XEvent *e)
 {
 	XConfigureRequestEvent *ev = &e->xconfigurerequest;
 	struct client *c = vswm_client_find(wm, ev->window);
+	bool resized = false, moved = false;
 
 	if (c && c->fullscreen) {
 		vswm_send_configure(wm, c);
@@ -49,20 +50,33 @@ configure_request(struct vswm *wm, XEvent *e)
 	}
 	if (ev->value_mask & CWWidth) {
 		c->fw = vswm_border_outset(ev->width, wm->cfg.border);
+		resized = true;
 	}
 	if (ev->value_mask & CWHeight) {
 		c->fh = vswm_border_outset(ev->height, wm->cfg.border);
+		resized = true;
 	}
 	if (ev->value_mask & CWX) {
 		c->fx = c->gx + ev->x;
+		moved = true;
 	}
 	if (ev->value_mask & CWY) {
 		c->fy = c->gy + ev->y;
-	}
-	if (ev->value_mask & (CWX | CWY)) {
-		vswm_float_save_pos(c, c->mon, c->fx, c->fy);
+		moved = true;
 	}
 	vswm_fit_float_hints(wm, c);
+	if (moved) {
+		vswm_float_save_pos(c, c->mon, c->fx, c->fy);
+	} else if (resized && c->mon) {
+		/* niri FloatingSpace::Data::update recomputes the logical
+		 * position from the stored fraction on size change. */
+		int w = vswm_float_dimension(wm, c->fw, c->minw, c->maxw,
+			c->mon->w);
+		int h = vswm_float_dimension(wm, c->fh, c->minh, c->maxh,
+			c->mon->h);
+
+		vswm_float_recompute(c, w, h);
+	}
 	vswm_rearrange(wm, c->mon);
 	vswm_send_configure(wm, c);
 }
@@ -114,10 +128,40 @@ vswm_property_notify(struct vswm *wm, XEvent *e)
 	}
 	if (atom == XA_WM_HINTS) {
 		vswm_read_input_hint(wm, c);
+	} else if (atom == XA_WM_TRANSIENT_FOR) {
+		Window trans = None;
+		struct client *p;
+
+		if (!XGetTransientForHint(wm->dpy, c->win, &trans)
+				|| trans == c->win) {
+			trans = None;
+		}
+		c->trans = trans;
+		/* niri parent_changed: raise existing descendants of the
+		 * new parent. */
+		if (trans != None
+				&& (p = vswm_client_find(wm, trans))
+				&& p->floating && p->mon) {
+			int wsi = vswm_ws_find(p->mon, p, NULL, NULL,
+				NULL);
+
+			if (wsi >= 0) {
+				vswm_float_raise_descendants(wm,
+					&p->mon->ws[wsi], p);
+				vswm_raise_floats(wm, p->mon);
+			}
+		}
 	} else if (atom == XA_WM_NORMAL_HINTS) {
 		vswm_read_hints(wm, c);
-		if (c->floating) {
+		if (c->floating && c->mon) {
+			int w, h;
+
 			vswm_fit_float_hints(wm, c);
+			w = vswm_float_dimension(wm, c->fw, c->minw,
+				c->maxw, c->mon->w);
+			h = vswm_float_dimension(wm, c->fh, c->minh,
+				c->maxh, c->mon->h);
+			vswm_float_recompute(c, w, h);
 		}
 		vswm_rearrange(wm, c->mon);
 	}
@@ -142,7 +186,7 @@ map_request(struct vswm *wm, XEvent *e)
 			(type & DESKTOP_TYPE) ? DESKTOP_TYPE : DOCK_TYPE);
 		return;
 	}
-	vswm_client_create(wm, w, &attrs, type);
+	vswm_client_create(wm, w, &attrs);
 }
 
 static void

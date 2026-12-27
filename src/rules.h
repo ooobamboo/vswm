@@ -10,10 +10,11 @@ void vswm_rules_create(struct vswm *wm);
 void vswm_rules_destroy(struct vswm *wm);
 void vswm_resolve_client_rules(const struct vswm *wm, Window w,
 	struct resolved_rules *rr);
-bool vswm_should_float(const struct vswm *wm, const struct client *c,
-	int wtype);
-void vswm_apply_tiled_rules(const struct vswm *wm, struct column *col,
-	struct client *c, const struct resolved_rules *rr);
-int vswm_rule_size_dim(struct rule_size s, int area, int fallback);
+bool vswm_should_float(const struct client *c);
+void vswm_apply_tiled_rules(const struct vswm *wm, struct monitor *m,
+	struct column *col, struct client *c,
+	const struct resolved_rules *rr, bool maximized);
+int vswm_rule_size_dim(const struct vswm *wm, struct rule_size s,
+	int area, int fallback);
 
 #endif

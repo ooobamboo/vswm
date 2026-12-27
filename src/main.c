@@ -220,8 +220,7 @@ scan(struct vswm *wm)
 			continue;
 		}
 		if (!s->istrans) {
-			vswm_client_create(wm, children[i], &s->attrs,
-				s->type);
+			vswm_client_create(wm, children[i], &s->attrs);
 		}
 	}
 	for (i = 0; i < count; i++) {
@@ -230,8 +229,7 @@ scan(struct vswm *wm)
 		if (s->valid && s->viewable
 				&& !(s->type & (DOCK_TYPE | DESKTOP_TYPE))
 				&& s->istrans) {
-			vswm_client_create(wm, children[i], &s->attrs,
-				s->type);
+			vswm_client_create(wm, children[i], &s->attrs);
 		}
 	}
 	free(wins);

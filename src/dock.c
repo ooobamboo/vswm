@@ -108,7 +108,7 @@ vswm_apply_struts(struct vswm *wm)
 		int onedge[4], spanpos[4], spanlen[4];
 
 		m = &wm->mons[i];
-		memset(edge, 0, sizeof edge);
+		memcpy(edge, wm->cfg.strut, sizeof edge);
 		onedge[0] = (m->headx == 0);
 		onedge[1] = (m->headx + m->headw == sw);
 		onedge[2] = (m->heady == 0);

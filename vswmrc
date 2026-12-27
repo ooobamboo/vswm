@@ -33,6 +33,15 @@ modkey Super
 gap 0
 border 2
 fs_border 0
+# niri layout.struts: outer gaps on every monitor (negative allowed)
+strut_left 0
+strut_right 0
+strut_top 0
+strut_bottom 0
+# niri center-focused-column: never | always | on_overflow
+center_focused_column never
+# niri input.warp-mouse-to-focus: warp only out-of-bounds axes to center
+warp_mouse_to_focus no
 colw_prop 0.5
 resize_prop 0.10
 move_step 32
@@ -58,9 +67,11 @@ drag_scroll_fps 120
 auto_reload yes
 
 # ---------------------------------------------------------------------------
-# Colours: color <focus|normal|urgent> <#rrggbb or X colour name>
+# Colours: color <focus|inactive|normal|urgent> <#rrggbb or X colour name>
+#   inactive = focus colour on non-active monitors
 # ---------------------------------------------------------------------------
 color focus "#005577"
+# color inactive "#505050"
 color normal "#444444"
 color urgent "#ff5555"
 

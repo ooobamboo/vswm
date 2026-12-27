@@ -22,8 +22,14 @@ static bool focus_float(struct vswm *wm, int dx, int dy);
 static void
 paint_border(const struct vswm *wm, struct client *c, bool isfocus)
 {
-	unsigned long col = isfocus ? wm->colfocus
-		: c->urgent ? wm->colurgent : wm->colnormal;
+	unsigned long col;
+
+	if (isfocus) {
+		col = c->mon == wm->selmon ? wm->colfocus
+			: wm->colinactive;
+	} else {
+		col = c->urgent ? wm->colurgent : wm->colnormal;
+	}
 
 	if (c->bordercol == col) {
 		return;
@@ -126,7 +132,8 @@ vswm_apply_focus(struct vswm *wm, struct monitor *m)
 	}
 	wm->sel = c;
 	if (old && old != c) {
-		vswm_set_border(wm, old);
+		paint_border(wm, old,
+			old == vswm_focused(old->mon));
 	}
 	if (c->urgent) {
 		vswm_set_urgent(wm, c, false);
@@ -149,6 +156,30 @@ vswm_apply_focus(struct vswm *wm, struct monitor *m)
 		}
 	}
 	vswm_set_border(wm, c);
+	if (wm->cfg.warp_mouse_to_focus && old != c && !c->hidden
+			&& !vswm_im_active(wm) && !wm->mouse.active
+			&& !wm->mouse.client) {
+		Window rw, cw;
+		int rx, ry, wx, wy, nx, ny, x0, y0, x1, y1;
+		unsigned int mask;
+
+		if (XQueryPointer(wm->dpy, wm->root, &rw, &cw,
+				&rx, &ry, &wx, &wy, &mask)) {
+			x0 = c->cx;
+			y0 = c->cy;
+			x1 = x0 + c->cw + 2 * c->bw;
+			y1 = y0 + c->ch + 2 * c->bw;
+			nx = (rx < x0 || rx > x1) ? (x0 + x1) / 2 : rx;
+			ny = (ry < y0 || ry > y1) ? (y0 + y1) / 2 : ry;
+			/* niri move_cursor_to_rect(..., Separately): warp
+			 * only the axes where the pointer is outside the
+			 * focused tile. */
+			if (nx != rx || ny != ry) {
+				XWarpPointer(wm->dpy, None, wm->root,
+					0, 0, 0, 0, nx, ny);
+			}
+		}
+	}
 	if (old != c && c->fullscreen) {
 		XRaiseWindow(wm->dpy, c->frame);
 		vswm_im_stack_dirty(wm);

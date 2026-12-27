@@ -214,10 +214,16 @@ drag_update(struct vswm *wm, int rx, int ry)
 		col = &ws->col[colidx];
 		if (wm->mouse.edgedx) {
 			int oldw = vswm_col_width(wm, ws, colidx, m);
-			int neww;
+			int neww, ddx = dx;
 
+			/* niri doubles the horizontal delta when the focused
+			 * column is centered, since the view offset shifts
+			 * with the column. */
+			if (wm->cfg.center_focused_column == CENTER_ALWAYS) {
+				ddx *= 2;
+			}
 			vswm_set_col_width(wm, col, m, wm->mouse.colw
-				+ wm->mouse.edgedx * dx);
+				+ wm->mouse.edgedx * ddx);
 			neww = vswm_col_width(wm, ws, colidx, m);
 			if (wm->mouse.edgedx < 0) {
 				ws->scroll += neww - oldw;

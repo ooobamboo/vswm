@@ -152,7 +152,12 @@ vswm_ws_clamp_sel(struct workspace *ws)
 void
 vswm_sel_column(struct workspace *ws, int idx)
 {
+	int old = ws->sel;
+
 	ws->sel = vswm_clamp_int(idx, 0, vswm_max_int(0, ws->n - 1));
+	if (ws->sel != old && old >= 0) {
+		ws->prevsel = old;
+	}
 	ws->selwin = ws->n ? ws->col[ws->sel].selwin : 0;
 	vswm_ws_clamp_sel(ws);
 }
@@ -531,6 +536,21 @@ vswm_fit_scroll(const struct vswm *wm, struct workspace *ws,
 	}
 }
 
+static void
+center_view(const struct vswm *wm, struct workspace *ws,
+	struct monitor *m, int x, int w)
+{
+	int view = vswm_view_width(wm, m);
+
+	/* niri compute_new_view_offset_centered: columns wider than the
+	 * working area fall back to fit (left-aligned without padding). */
+	if (w >= m->w) {
+		ws->scroll = x + wm->cfg.gap;
+	} else {
+		ws->scroll = x + (w - view) / 2;
+	}
+}
+
 void
 vswm_ensure_visible(const struct vswm *wm, struct monitor *m)
 {
@@ -549,6 +569,34 @@ vswm_ensure_visible(const struct vswm *wm, struct monitor *m)
 		}
 	}
 	vswm_fit_scroll(wm, ws, m);
+	if (wm->cfg.center_focused_column != CENTER_NEVER && ws->n
+			&& ws->sel >= 0 && ws->sel < ws->n) {
+		int x = col_x(wm, ws, ws->sel, m);
+		int w = vswm_col_width(wm, ws, ws->sel, m);
+		bool center = (wm->cfg.center_focused_column
+			== CENTER_ALWAYS);
+
+		if (!center && ws->prevsel >= 0 && ws->prevsel < ws->n
+				&& ws->prevsel != ws->sel) {
+			/* niri OnOverflow: center if the target and its
+			 * adjacent previously focused column do not fit
+			 * side by side. */
+			int prev = ws->prevsel;
+			int src = prev > ws->sel
+				? vswm_min_int(ws->sel + 1, ws->n - 1)
+				: vswm_max_int(ws->sel - 1, 0);
+			int sx = col_x(wm, ws, src, m);
+			int sw = vswm_col_width(wm, ws, src, m);
+			int tw = w;
+			int total = (sx < x ? x - sx + tw
+				: sx - x + sw) + 2 * wm->cfg.gap;
+
+			center = total > m->w;
+		}
+		if (center) {
+			center_view(wm, ws, m, x, w);
+		}
+	}
 }
 
 static int
@@ -894,19 +942,7 @@ vswm_center_col(struct vswm *wm, const union arg *a)
 	if (!ws->n) {
 		return;
 	}
-	{
-		int x = col_x(wm, ws, ws->sel, m);
-		int w = vswm_col_width(wm, ws, ws->sel, m);
-		int view = vswm_view_width(wm, m);
-
-		/* niri compute_new_view_offset_centered: columns wider than
-		 * the working area fall back to fit (left-aligned without
-		 * padding). */
-		if (w >= m->w) {
-			ws->scroll = x + wm->cfg.gap;
-		} else {
-			ws->scroll = x + (w - view) / 2;
-		}
-	}
+	center_view(wm, ws, m, col_x(wm, ws, ws->sel, m),
+		vswm_col_width(wm, ws, ws->sel, m));
 	vswm_refresh(wm, m);
 }

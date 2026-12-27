@@ -41,6 +41,7 @@
 
 #include "client.h"
 #include "config.h"
+#include "dock.h"
 #include "focus.h"
 #include "imove.h"
 #include "keybind.h"
@@ -497,15 +498,18 @@ defaults_build(struct vswm *wm, struct cand *cd)
 	static const struct cfg def = {
 		.modkey = Mod4Mask,
 		.gap = 0, .border = 2, .fs_border = 0,
+		.strut = { 0 }, .center_focused_column = CENTER_NEVER,
 		.colw_prop = 0.5, .resize_prop = 0.10, .cross_edge = true,
+		.warp_mouse_to_focus = false,
 		.move_step = 32, .mouse_float = Button2,
 		.mouse_move = Button1, .mouse_resize = Button3,
 		.drag_start_px = 8, .hint_color = "#7fc8ff",
 		.hint_alpha = 128, .drag_scroll_trigger = 30,
 		.drag_scroll_delay = 100, .drag_scroll_fps = 120,
 		.drag_scroll_speed = 1500.0,
-		.colorfocus = "#005577", .colornormal = "#444444",
-		.colorurgent = "#ff5555", .auto_reload = true,
+		.colorfocus = "#005577", .colorinactive = "#005577",
+		.colornormal = "#444444", .colorurgent = "#ff5555",
+		.auto_reload = true,
 	};
 	size_t i;
 
@@ -1048,6 +1052,34 @@ parse_scalar(struct vswm *wm, struct cand *cd, const char *key_in,
 	if (!strcmp(key, "fs_border")) {
 		return parse_int_field(val, 0, 100, &cd->c.fs_border);
 	}
+	if (!strcmp(key, "strut_left")) {
+		return parse_int_field(val, -65535, 65535,
+			&cd->c.strut[0]);
+	}
+	if (!strcmp(key, "strut_right")) {
+		return parse_int_field(val, -65535, 65535,
+			&cd->c.strut[1]);
+	}
+	if (!strcmp(key, "strut_top")) {
+		return parse_int_field(val, -65535, 65535,
+			&cd->c.strut[2]);
+	}
+	if (!strcmp(key, "strut_bottom")) {
+		return parse_int_field(val, -65535, 65535,
+			&cd->c.strut[3]);
+	}
+	if (!strcmp(key, "center_focused_column")) {
+		if (!strcmp(val, "never")) {
+			cd->c.center_focused_column = CENTER_NEVER;
+		} else if (!strcmp(val, "always")) {
+			cd->c.center_focused_column = CENTER_ALWAYS;
+		} else if (!strcmp(val, "on_overflow")) {
+			cd->c.center_focused_column = CENTER_ON_OVERFLOW;
+		} else {
+			return false;
+		}
+		return true;
+	}
 	if (!strcmp(key, "colw_prop")) {
 		return parse_dbl_field(val, 0.05, 1.0,
 			&cd->c.colw_prop);
@@ -1089,6 +1121,13 @@ parse_scalar(struct vswm *wm, struct cand *cd, const char *key_in,
 			return false;
 		}
 		cd->c.cross_edge = bv;
+		return true;
+	}
+	if (!strcmp(key, "warp_mouse_to_focus")) {
+		if (!parse_bool(val, &bv)) {
+			return false;
+		}
+		cd->c.warp_mouse_to_focus = bv;
 		return true;
 	}
 	if (!strcmp(key, "auto_reload")) {
@@ -1153,6 +1192,8 @@ parse_color(const struct vswm *wm, struct cand *cd, char **tok, int nt)
 	}
 	if (!strcmp(tok[1], "focus")) {
 		dst = cd->c.colorfocus;
+	} else if (!strcmp(tok[1], "inactive")) {
+		dst = cd->c.colorinactive;
 	} else if (!strcmp(tok[1], "normal")) {
 		dst = cd->c.colornormal;
 	} else if (!strcmp(tok[1], "urgent")) {
@@ -1436,7 +1477,7 @@ parse_line(struct vswm *wm, struct cand *cd, char *line, int lineno)
 	} else if (!strcmp(tok[0], "color")) {
 		if (!parse_color(wm, cd, tok, nt)) {
 			line_err(wm, cd, lineno,
-				"invalid color (use focus|normal|urgent "
+				"invalid color (use focus|inactive|normal|urgent "
 				"and a valid colour name or #rrggbb)");
 		}
 	} else if (!strcmp(tok[0], "rule")) {
@@ -1497,7 +1538,7 @@ load_candidate(struct vswm *wm, bool initial)
 	struct rule *old_rules = wm->rules;
 	struct button_bind *old_bb = wm->buttonbinds;
 	struct cfg old_cfg = wm->cfg;
-	unsigned long pxf, pxn, pxu, pxh;
+	unsigned long pxf, pxi, pxn, pxu, pxh;
 
 	defaults_build(wm, &cd);
 	f = fopen(wm->config.path, "r");
@@ -1554,6 +1595,8 @@ load_candidate(struct vswm *wm, bool initial)
 	 * alloccolor. */
 	color_fallback(wm, cd.c.colorfocus, sizeof cd.c.colorfocus,
 		"#005577", old_cfg.colorfocus, &pxf, wm->colfocus);
+	color_fallback(wm, cd.c.colorinactive, sizeof cd.c.colorinactive,
+		"#005577", old_cfg.colorinactive, &pxi, wm->colinactive);
 	color_fallback(wm, cd.c.colornormal, sizeof cd.c.colornormal,
 		"#444444", old_cfg.colornormal, &pxn, wm->colnormal);
 	color_fallback(wm, cd.c.colorurgent, sizeof cd.c.colorurgent,
@@ -1584,6 +1627,7 @@ load_candidate(struct vswm *wm, bool initial)
 	free_rules_arr(old_rules, old_nrules);
 
 	wm->colfocus = pxf;
+	wm->colinactive = pxi;
 	wm->colnormal = pxn;
 	wm->colurgent = pxu;
 	wm->colhint = pxh;
@@ -1595,6 +1639,10 @@ load_candidate(struct vswm *wm, bool initial)
 		struct monitor *selmon = wm->selmon;
 		int i, db;
 
+		if (memcmp(wm->cfg.strut, old_cfg.strut,
+				sizeof wm->cfg.strut) != 0) {
+			vswm_apply_struts(wm);
+		}
 		vswm_grab_binds(wm);
 		vswm_im_style_reset(wm);
 		/* Stored float/fixed sizes are outer tile sizes; keep the

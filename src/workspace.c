@@ -482,6 +482,9 @@ vswm_ws_focus_set(struct workspace *ws, struct client *c, bool isfloat,
 		ws->ffocus = c;
 		ws->layer = 1;
 	} else {
+		if (colidx != ws->sel) {
+			ws->prevsel = ws->sel;
+		}
 		ws->sel = colidx;
 		ws->selwin = winidx;
 		ws->layer = 0;

@@ -10,6 +10,8 @@
 
 #include <X11/Xlib.h>
 
+enum { CENTER_NEVER = 0, CENTER_ALWAYS, CENTER_ON_OVERFLOW };
+
 enum {
 	MAX_WS = 16,
 	MAX_MON = 8,
@@ -61,9 +63,12 @@ struct button_bind {
 struct cfg {
 	unsigned int modkey;
 	int gap, border, fs_border;
+	int strut[4];		/* niri layout.struts: left, right, top, bottom */
+	int center_focused_column;	/* CENTER_* */
 	double colw_prop;
 	double resize_prop;
 	bool cross_edge;
+	bool warp_mouse_to_focus;
 	int move_step;
 	unsigned int mouse_float, mouse_move, mouse_resize;
 	int drag_start_px;
@@ -71,7 +76,8 @@ struct cfg {
 	int hint_alpha;
 	int drag_scroll_trigger, drag_scroll_delay, drag_scroll_fps;
 	double drag_scroll_speed;
-	char colorfocus[64], colornormal[64], colorurgent[64];
+	char colorfocus[64], colorinactive[64], colornormal[64];
+	char colorurgent[64];
 	bool auto_reload;
 };
 
@@ -202,6 +208,7 @@ struct workspace {
 	struct saved_view temp;	/* newly opened column view */
 	int n, sel, selwin;	/* column count, focused column/window */
 	int scroll, layer;	/* horizontal offset, 0 = tiling, 1 = floats */
+	int prevsel;		/* previously activated column */
 	int cap;		/* allocated column slots */
 };
 
@@ -303,7 +310,7 @@ struct vswm {
 	struct client *clients, *sel;
 	Cursor resizecursor, movecursor;
 	unsigned int numlockmask;
-	unsigned long colfocus, colnormal, colurgent, colhint;
+	unsigned long colfocus, colinactive, colnormal, colurgent, colhint;
 	Time lastinput;
 	Atom wmatoms[WM_COUNT], netatoms[NET_COUNT];
 	struct mouse_state mouse;

@@ -309,12 +309,18 @@ compute_insert_position(struct vswm *wm, struct workspace *ws,
 {
 	struct imove_state *im = &wm->imove;
 	int n = ws->n, i;
-	double colxs[n + 1];	/* C99 VLA: n + 1 boundary positions */
+	double colxs_buf[64];
+	double *colxs = colxs_buf;
 	double x, y, xa, ya;
 	int pk = IM_NEWCOL, pp1 = 0, pp2 = 0;
 	int sx0, ay0, hx = 0, hy = 0, hw = 0, hh = 0;
 
 	/* niri column_xs chains a dummy 0-width entry: n + 1 positions. */
+	if (n + 1 > (int)(sizeof colxs_buf / sizeof colxs_buf[0])
+			&& !(colxs = malloc((size_t)(n + 1)
+				* sizeof *colxs))) {
+		vswm_die(wm, "out of memory");
+	}
 	sx0 = m->x + wm->cfg.gap - ws->scroll;
 	ay0 = m->y + wm->cfg.gap;
 	colxs[0] = 0;
@@ -461,6 +467,9 @@ compute_insert_position(struct vswm *wm, struct workspace *ws,
 	im->hy = hy;
 	im->hw = hw;
 	im->hh = hh;
+	if (colxs != colxs_buf) {
+		free(colxs);
+	}
 }
 
 /* Shared per-frame update: reflow target workspace, pin window, draw hint. */

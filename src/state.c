@@ -131,9 +131,16 @@ vswm_set_float_state(struct vswm *wm, struct client *c, bool dorefresh)
 	ws = &m->ws[wsi];
 	if (!isfloat) {
 		bool wasfs = c->fullscreen;
+		bool wasmax = ws->col[colidx].maximized;
 
 		if (c->fullscreen) {
 			clear_fs(wm, c);
+		}
+		if (wasmax) {
+			ws->col[colidx].maximized = false;
+		}
+		if (ws->view.win == c) {
+			vswm_clear_view(&ws->view);
 		}
 		/* niri toggle_window_floating / stored_or_default_tile_pos: a
 		 * first float uses a pos rule if present, otherwise render_pos
@@ -141,23 +148,20 @@ vswm_set_float_state(struct vswm *wm, struct client *c, bool dorefresh)
 		if (!c->fw && c->cw > 0 && c->ch > 0) {
 			c->fw = vswm_border_outset(c->cw, c->bw);
 			c->fh = vswm_border_outset(c->ch, c->bw);
+			if (wasfs || wasmax) {
+				/* A fullscreen or maximized tile fills the
+				 * work area; take the default floating size
+				 * before positioning and clamping. */
+				c->fw = (int)(m->w * wm->cfg.floatw_prop);
+				c->fh = (int)(m->h * wm->cfg.floath_prop);
+				vswm_fit_float_hints(wm, c);
+			}
 			if (c->hasfloatpos) {
 				vswm_apply_float_pos(wm, c, m);
 			} else {
 				c->fx = c->cx + 50;
 				c->fy = c->cy + 50;
 				vswm_clamp_float_box(c, m, c->fw, c->fh);
-				if (wasfs) {
-					/* A fullscreen tile's size fills the
-					 * work area, so clamping lands at
-					 * the top-left; take the default
-					 * floating size instead. */
-					c->fw = (int)(m->w
-						* wm->cfg.floatw_prop);
-					c->fh = (int)(m->h
-						* wm->cfg.floath_prop);
-					vswm_fit_float_hints(wm, c);
-				}
 			}
 		}
 		vswm_ws_unlink(ws, colidx, c);
@@ -388,7 +392,6 @@ vswm_set_fullscreen(struct vswm *wm, struct client *c, bool on)
 			&& c->restoretofloat) {
 		/* Unfullscreen and float in one call (also for normal-height
 		 * share). */
-		clear_fs(wm, c);
 		vswm_set_float_state(wm, c, false);
 	} else {
 		clear_fs(wm, c);
@@ -425,17 +428,16 @@ vswm_set_maximized(struct vswm *wm, struct client *c, bool on)
 		if (wasnormal) {
 			c->restoretofloat = restorefloat;
 		}
+	} else if (!c->fullscreen && c->restoretofloat) {
+		/* Unmaximize and float in one call (also for normal-height
+		 * share). */
+		vswm_set_float_state(wm, c, false);
 	} else {
 		/* When c is fullscreen, pending_sizing_mode() is Fullscreen,
 		 * not Maximized: only clear is_pending_maximized. */
 		s.ws->col[s.colidx].maximized = false;
 		if (!c->fullscreen) {
-			if (c->restoretofloat) {
-				clear_fs(wm, c);
-				vswm_set_float_state(wm, c, false);
-			} else {
-				restore_fs_view(c, s.m);
-			}
+			restore_fs_view(c, s.m);
 		}
 	}
 	vswm_sync_client_state(wm, c);
@@ -488,10 +490,9 @@ vswm_consume_expel(struct vswm *wm, const union arg *a)
 		 * column with the source column's underlying width and
 		 * is_full_width, like niri RemovedTile.width / is_full_width.
 		 * The new column is never itself maximized or fullscreen. */
-		struct column src = *col;
-		double prop = src.prop;
-		int fixedw = src.fixedw;
-		bool fullwidth = src.fullwidth;
+		double prop = col->prop;
+		int fixedw = col->fixedw;
+		bool fullwidth = col->fullwidth;
 
 		dst = dir < 0 ? ci : ci + 1;
 		vswm_clear_views(ws);

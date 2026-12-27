@@ -233,14 +233,18 @@ void
 vswm_resolve_client_rules(const struct vswm *wm, Window w,
 	struct resolved_rules *rr)
 {
-	struct win_id id;
+	struct win_id id = {0};
 	size_t i;
+	bool have_id = false;
 
 	memset(rr, 0, sizeof *rr);
-	if (!wm->rules_need_id) {
+	if (!wm->ncompiled_rules) {
 		return;
 	}
-	read_win_id(wm, w, &id);
+	if (wm->rules_need_id) {
+		read_win_id(wm, w, &id);
+		have_id = true;
+	}
 	for (i = 0; i < wm->ncompiled_rules; i++) {
 		const struct rule *r = &wm->rules[i];
 		const struct compiled_rule *cr = &wm->compiled_rules[i];
@@ -275,48 +279,31 @@ vswm_resolve_client_rules(const struct vswm *wm, Window w,
 			rr->floaty = cr->floaty;
 		}
 	}
-	free_win_id(&id);
+	if (have_id) {
+		free_win_id(&id);
+	}
 }
 
 bool
-vswm_should_float(const struct vswm *wm, const struct client *c)
+vswm_should_float(const struct vswm *wm, const struct client *c, int wtype)
 {
-	Window w = c->win;
-	unsigned char *data = NULL;
-	unsigned long n = 0, i;
-	bool istype = false;
-
 	if (c->trans != None) {
 		return true;
 	}
-	if (vswm_get_prop(wm, w, wm->netatoms[NET_WM_WINDOW_TYPE],
-			XA_ATOM, 32, &data, &n) == 32) {
-		for (i = 0; i < n && !istype; i++) {
-			Atom a = ((Atom *)data)[i];
-
-			istype = (a == wm->netatoms[
-					NET_WM_WINDOW_TYPE_DIALOG]
-				|| a == wm->netatoms[
-					NET_WM_WINDOW_TYPE_UTILITY]);
-		}
-	}
-	if (data) {
-		XFree(data);
-	}
-	if (istype) {
+	if (wtype & (DIALOG_TYPE | UTILITY_TYPE)) {
 		return true;
 	}
-	/* Reuse read_hints() results; max > 0 also makes min == max imply
+	/* Fixed-height windows float like niri; fixed width alone does not. */
+	if (c->minh > 0 && c->minh == c->maxh) {
+		return true;
+	}
+	/* Reuse read_hints() results; max > 0 makes min == max imply
 	 * has_min. */
 	if (c->maxw <= 0 || c->maxh <= 0) {
 		return false;
 	}
-	if (c->maxw < wm->cfg.autofloat_maxw
-			&& c->maxh < wm->cfg.autofloat_maxh) {
-		return true;
-	}
-	/* Fixed-height windows float like niri; fixed width alone does not. */
-	return c->minh == c->maxh;
+	return c->maxw < wm->cfg.autofloat_maxw
+		&& c->maxh < wm->cfg.autofloat_maxh;
 }
 
 void

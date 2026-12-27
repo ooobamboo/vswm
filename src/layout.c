@@ -130,17 +130,22 @@ vswm_ws_insert_col(struct workspace *ws, int at)
 void
 vswm_ws_clamp_sel(struct workspace *ws)
 {
-	int n = ws->n ? vswm_col_count(&ws->col[ws->sel]) : 0;
+	int n;
 
+	if (!ws->n) {
+		ws->sel = 0;
+		ws->selwin = 0;
+		return;
+	}
+	ws->sel = vswm_clamp_int(ws->sel, 0, ws->n - 1);
+	n = vswm_col_count(&ws->col[ws->sel]);
 	if (ws->selwin < 0) {
 		ws->selwin = 0;
 	}
 	if (ws->selwin >= n) {
 		ws->selwin = n ? n - 1 : 0;
 	}
-	if (ws->n && ws->sel >= 0 && ws->sel < ws->n) {
-		ws->col[ws->sel].selwin = ws->selwin;
-	}
+	ws->col[ws->sel].selwin = ws->selwin;
 }
 
 void
@@ -213,6 +218,11 @@ vswm_ws_unlink(struct workspace *ws, int ci, struct client *c)
 	} else if (ci == ws->sel) {
 		ws->selwin = ws->col[ci].selwin;
 		vswm_ws_clamp_sel(ws);
+	}
+	/* niri update_focus_floating_tiling_after_removing: tiling empty
+	 * while floats remain -> focus the floating layer. */
+	if (!ws->n && ws->floats) {
+		ws->layer = 1;
 	}
 }
 
@@ -331,15 +341,10 @@ vswm_col_width(const struct vswm *wm, struct workspace *ws, int i,
 	int minw = vswm_min_int(wm->cfg.mincolw, view);
 	int full = col_full(wm, m), w, cmin = 0, cmax = 0;
 
-	/* niri request_maximized sizes to parent_area (full monitor) without
+	/* niri pending_sizing_mode gives fullscreen priority over maximized.
+	 * request_maximized sizes to parent_area (the work area) without
 	 * client min/max hints; is_full_width uses Proportion(1.) and does
-	 * clamp to window hints. A fullscreen tile fills the head the same
-	 * way. */
-	if (col->maximized) {
-		return vswm_max_int(1, m->headw);
-	}
-	/* niri update_tile_sizes: clamp the column to the tiles' width
-	 * hints. */
+	 * clamp to window hints. */
 	for (c = col->c; c; c = c->next) {
 		if (c->fullscreen) {
 			return vswm_max_int(1, m->headw);
@@ -355,6 +360,9 @@ vswm_col_width(const struct vswm *wm, struct workspace *ws, int i,
 
 			cmax = cmax ? vswm_min_int(cmax, cm) : cm;
 		}
+	}
+	if (col->maximized) {
+		return vswm_max_int(1, m->w);
 	}
 	if (col->fullwidth) {
 		w = vswm_view_width(wm, m);
@@ -621,13 +629,12 @@ arrange_col(const struct vswm *wm, struct workspace *ws, int ci,
 				wm->cfg.fs_border);
 		} else if (col->maximized) {
 			/* niri request_maximized(parent_area.size): fill
-			 * monitor edges without border or client max-size
+			 * the work area without border or client max-size
 			 * hint clamping/centering. Non-active maximized
 			 * columns stay at their strip X. */
-			int px = c == focusedtile ? m->headx : x;
+			int px = c == focusedtile ? m->x : x;
 
-			place(wm, c, px, m->heady, m->headw, m->headh,
-				0);
+			place(wm, c, px, m->y, m->w, m->h, 0);
 		} else {
 			place(wm, c, x, y, cw, h, wm->cfg.border);
 		}

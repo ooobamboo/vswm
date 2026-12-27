@@ -209,23 +209,29 @@ scan(struct vswm *wm)
 		if (!s->viewable) {
 			continue;
 		}
-		s->type = vswm_dock_type(wm, children[i]);
+		s->type = vswm_window_type(wm, children[i]);
 		s->istrans = XGetTransientForHint(wm->dpy, children[i],
 			&trans);
-		vswm_update_struts(wm, children[i], false);
-		if (s->type) {
-			vswm_map_dock(wm, children[i], s->type);
+		if (s->type & (DOCK_TYPE | DESKTOP_TYPE)) {
+			vswm_update_struts(wm, children[i], false);
+			vswm_map_dock(wm, children[i],
+				(s->type & DESKTOP_TYPE)
+					? DESKTOP_TYPE : DOCK_TYPE);
 			continue;
 		}
 		if (!s->istrans) {
-			vswm_client_create(wm, children[i], &s->attrs);
+			vswm_client_create(wm, children[i], &s->attrs,
+				s->type);
 		}
 	}
 	for (i = 0; i < count; i++) {
 		struct scan_win *s = &wins[i];
 
-		if (s->valid && s->viewable && !s->type && s->istrans) {
-			vswm_client_create(wm, children[i], &s->attrs);
+		if (s->valid && s->viewable
+				&& !(s->type & (DOCK_TYPE | DESKTOP_TYPE))
+				&& s->istrans) {
+			vswm_client_create(wm, children[i], &s->attrs,
+				s->type);
 		}
 	}
 	free(wins);

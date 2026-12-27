@@ -231,8 +231,8 @@ vswm_update_state(const struct vswm *wm, struct client *c,
 	bool wantmax, bool wantfull)
 {
 	Atom afull = wm->netatoms[NET_WM_STATE_FULLSCREEN];
-	Atom avmax = wm->netatoms[NET_WM_STATE_MAXIMIZED_VER];
-	Atom ahmax = wm->netatoms[NET_WM_STATE_MAXIMIZED_HOR];
+	Atom avmax = wm->netatoms[NET_WM_STATE_MAXIMIZED_VERT];
+	Atom ahmax = wm->netatoms[NET_WM_STATE_MAXIMIZED_HORZ];
 	Atom outbuf[68], *out = outbuf, *old;
 	unsigned char *data = NULL;
 	unsigned long len = 0, outlen = 0, i;
@@ -341,10 +341,10 @@ vswm_init_atoms(struct vswm *wm)
 		[NET_ACTIVE_WINDOW] = "_NET_ACTIVE_WINDOW",
 		[NET_WM_STATE] = "_NET_WM_STATE",
 		[NET_WM_STATE_FULLSCREEN] = "_NET_WM_STATE_FULLSCREEN",
-		[NET_WM_STATE_MAXIMIZED_VER]
-			= "_NET_WM_STATE_MAXIMIZED_VER",
-		[NET_WM_STATE_MAXIMIZED_HOR]
-			= "_NET_WM_STATE_MAXIMIZED_HOR",
+		[NET_WM_STATE_MAXIMIZED_VERT]
+			= "_NET_WM_STATE_MAXIMIZED_VERT",
+		[NET_WM_STATE_MAXIMIZED_HORZ]
+			= "_NET_WM_STATE_MAXIMIZED_HORZ",
 		[NET_WM_WINDOW_TYPE] = "_NET_WM_WINDOW_TYPE",
 		[NET_WM_WINDOW_TYPE_DOCK] = "_NET_WM_WINDOW_TYPE_DOCK",
 		[NET_WM_WINDOW_TYPE_DESKTOP]

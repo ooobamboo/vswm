@@ -135,12 +135,14 @@ map_request(struct vswm *wm, XEvent *e)
 			|| attrs.override_redirect) {
 		return;
 	}
-	vswm_update_struts(wm, w, false);
-	if ((type = vswm_dock_type(wm, w))) {
-		vswm_map_dock(wm, w, type);
+	type = vswm_window_type(wm, w);
+	if (type & (DOCK_TYPE | DESKTOP_TYPE)) {
+		vswm_update_struts(wm, w, false);
+		vswm_map_dock(wm, w,
+			(type & DESKTOP_TYPE) ? DESKTOP_TYPE : DOCK_TYPE);
 		return;
 	}
-	vswm_client_create(wm, w, &attrs);
+	vswm_client_create(wm, w, &attrs, type);
 }
 
 static void
@@ -150,7 +152,7 @@ unmap_notify(struct vswm *wm, XEvent *e)
 	struct client *c = vswm_client_find(wm, w);
 	struct dock_win *d;
 
-	if (c && (!c->hidden || e->xunmap.send_event)) {
+	if (c && (w == c->win || !c->hidden || e->xunmap.send_event)) {
 		vswm_client_destroy(wm, c, false);
 	} else if (!c) {
 		if ((d = vswm_dock_win_find(wm, w))) {
@@ -228,10 +230,10 @@ client_message(struct vswm *wm, XEvent *e)
 		Atom a1 = (Atom)ev->data.l[1], a2 = (Atom)ev->data.l[2];
 		int act = (int)ev->data.l[0];
 		bool wantmax
-			= a1 == wm->netatoms[NET_WM_STATE_MAXIMIZED_VER]
-			|| a2 == wm->netatoms[NET_WM_STATE_MAXIMIZED_VER]
-			|| a1 == wm->netatoms[NET_WM_STATE_MAXIMIZED_HOR]
-			|| a2 == wm->netatoms[NET_WM_STATE_MAXIMIZED_HOR];
+			= a1 == wm->netatoms[NET_WM_STATE_MAXIMIZED_VERT]
+			|| a2 == wm->netatoms[NET_WM_STATE_MAXIMIZED_VERT]
+			|| a1 == wm->netatoms[NET_WM_STATE_MAXIMIZED_HORZ]
+			|| a2 == wm->netatoms[NET_WM_STATE_MAXIMIZED_HORZ];
 		bool wantfull
 			= a1 == wm->netatoms[NET_WM_STATE_FULLSCREEN]
 			|| a2 == wm->netatoms[NET_WM_STATE_FULLSCREEN];

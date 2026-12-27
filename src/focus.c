@@ -253,14 +253,11 @@ vswm_focus_client(struct vswm *wm, struct client *c, bool dorefresh)
 	}
 	ws = &m->ws[wsi];
 	if (isfloat) {
-		if (ws->layer != 1 || ws->ffocus != c) {
-			vswm_clear_views(ws);
-		}
 		vswm_ws_focus_set(ws, c, true, colidx, winidx);
 		vswm_float_move_to_head(ws, c);
 		vswm_float_raise_descendants(wm, ws, c);
 	} else {
-		if (ws->layer != 0 || ws->sel != colidx) {
+		if (ws->sel != colidx) {
 			vswm_clear_views(ws);
 		}
 		vswm_ws_focus_set(ws, c, false, colidx, winidx);
@@ -310,7 +307,6 @@ focus_float(struct vswm *wm, int dx, int dy)
 	ws->ffocus = best;
 	vswm_float_move_to_head(ws, best);
 	vswm_float_raise_descendants(wm, ws, best);
-	vswm_clear_views(ws);
 	vswm_apply_focus(wm, m);
 	vswm_raise_floats(wm, m);
 	return true;
@@ -351,8 +347,6 @@ vswm_focus_col(struct vswm *wm, const union arg *a)
 		return;
 	}
 	if (wm->cfg.cross_edge && (t = vswm_mon_dir(wm, m, dir, 0))) {
-		vswm_clear_views(ws);
-		vswm_clear_views(&t->ws[t->curws]);
 		vswm_relayout(wm, t);
 	}
 }
@@ -369,7 +363,13 @@ vswm_focus_win(struct vswm *wm, const union arg *a)
 	}
 	ws = &m->ws[m->curws];
 	if (ws->layer && ws->ffocus) {
-		focus_float(wm, 0, dir);
+		if (focus_float(wm, 0, dir) || !wm->cfg.cross_edge) {
+			return;
+		}
+		if (m->curws + dir >= 0 && m->curws + dir < m->nws) {
+			vswm_set_cur_ws(wm, m, m->curws + dir,
+				dir < 0);
+		}
 		return;
 	}
 	n = ws->n ? vswm_col_count(&ws->col[ws->sel]) : 0;
@@ -403,7 +403,6 @@ vswm_toggle_layer(struct vswm *wm, const union arg *a)
 		return;
 	}
 	ws->layer = !ws->layer;
-	vswm_clear_views(ws);
 	vswm_sync_map(wm, wm->selmon);
 	vswm_apply_focus(wm, wm->selmon);
 	vswm_raise_floats(wm, wm->selmon);

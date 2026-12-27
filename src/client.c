@@ -49,9 +49,9 @@ read_wm_state(const struct vswm *wm, Window w, bool *fs, bool *max)
 			if (a == wm->netatoms[NET_WM_STATE_FULLSCREEN]) {
 				*fs = true;
 			} else if (a == wm->netatoms[
-					NET_WM_STATE_MAXIMIZED_VER]
+					NET_WM_STATE_MAXIMIZED_VERT]
 					|| a == wm->netatoms[
-					NET_WM_STATE_MAXIMIZED_HOR]) {
+					NET_WM_STATE_MAXIMIZED_HORZ]) {
 				*max = true;
 			}
 		}
@@ -161,7 +161,7 @@ resolve_target(struct vswm *wm, struct client *c,
 
 void
 vswm_client_create(struct vswm *wm, Window w,
-	const XWindowAttributes *attrs)
+	const XWindowAttributes *attrs, int wtype)
 {
 	struct monitor *m = wm->selmon ? wm->selmon : &wm->mons[0];
 	struct workspace *ws;
@@ -178,7 +178,7 @@ vswm_client_create(struct vswm *wm, Window w,
 	struct client *c, **tail, *parent = NULL, *oldwact;
 	int wsi = -1, at, oldsel, oldwin, oldlayer, oldn;
 	int pcolidx = 0;
-	bool focus, wasactive, isfloat, hasfs, hasmax;
+	bool focus, wasactive, isfloat, hasfs, hasmax, wantmax;
 	bool pisfloat = false, nextto = false;
 
 	if (!(c = calloc(1, sizeof *c))) {
@@ -222,7 +222,7 @@ vswm_client_create(struct vswm *wm, Window w,
 	if (rr.openfullscreen != RULE_UNSET) {
 		c->fullscreen = (rr.openfullscreen == RULE_ON);
 	}
-	vswm_update_state(wm, c, hasmax && !c->fullscreen, c->fullscreen);
+	wantmax = hasmax && rr.openmaximized != RULE_OFF;
 
 	/* Target workspace: a transient follows its parent when no rule output
 	 * differs, like niri's AddWindowTarget::NextTo. */
@@ -247,20 +247,22 @@ vswm_client_create(struct vswm *wm, Window w,
 	} else if (nextto) {
 		focus = (oldwact == parent);
 	} else {
+		/* niri maps new windows with an activation token as
+		 * ActivateWindow::Yes, so focus moves to the new window even
+		 * when a fullscreen window is focused. */
 		focus = true;
 	}
-	/* niri Workspace::add_tile only opens a window floating when its
-	 * pending sizing mode is normal; a fullscreen request wins over
-	 * open-floating and goes into the scrolling layout. */
-	if (c->fullscreen || hasmax || rr.openmaximized == RULE_ON) {
-		isfloat = false;
-	} else if (rr.openfloating != RULE_UNSET) {
+	/* niri Workspace::add_tile: tile.restore_to_floating = is_floating
+	 * before pending fullscreen/maximized forces the scrolling layout. */
+	if (rr.openfloating != RULE_UNSET) {
 		isfloat = (rr.openfloating == RULE_ON);
 	} else {
-		isfloat = vswm_should_float(wm, c);
+		isfloat = vswm_should_float(wm, c, wtype);
 	}
-	/* niri Workspace::add_tile: tile.restore_to_floating = is_floating. */
 	c->restoretofloat = isfloat;
+	if (c->fullscreen || wantmax || rr.openmaximized == RULE_ON) {
+		isfloat = false;
+	}
 
 	if (isfloat) {
 		c->heightweight = 1.0;
@@ -304,7 +306,9 @@ vswm_client_create(struct vswm *wm, Window w,
 			vswm_ws_clamp_sel(ws);
 		}
 		vswm_apply_tiled_rules(wm, col, c, &rr);
-		if (hasmax && !c->fullscreen) {
+		/* Keep pending maximized even while fullscreen, like niri:
+		 * unfullscreening then becomes maximized. */
+		if (wantmax) {
 			col->maximized = true;
 		}
 	}
@@ -407,6 +411,9 @@ vswm_client_destroy(struct vswm *wm, struct client *c, bool destroyed)
 	if ((wsi = vswm_ws_find(m, c, &colidx, &winidx, &isfloat)) >= 0) {
 		ws = &m->ws[wsi];
 		if (isfloat) {
+			if (ws->view.win == c) {
+				vswm_clear_view(&ws->view);
+			}
 			if (ws->temp.win == c) {
 				vswm_clear_view(&ws->temp);
 			}

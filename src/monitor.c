@@ -323,17 +323,17 @@ vswm_mon_dir(struct vswm *wm, const struct monitor *m, int dx, int dy)
 			continue;
 		}
 		if (dx) {
-			e = dx > 0 ? o->x - (m->x + m->w)
-				: m->x - (o->x + o->w);
-			if (e < 0 || o->y >= m->y + m->h
-					|| o->y + o->h <= m->y) {
+			e = dx > 0 ? o->headx - (m->headx + m->headw)
+				: m->headx - (o->headx + o->headw);
+			if (e < 0 || o->heady >= m->heady + m->headh
+					|| o->heady + o->headh <= m->heady) {
 				continue;
 			}
 		} else {
-			e = dy > 0 ? o->y - (m->y + m->h)
-				: m->y - (o->y + o->h);
-			if (e < 0 || o->x >= m->x + m->w
-					|| o->x + o->w <= m->x) {
+			e = dy > 0 ? o->heady - (m->heady + m->headh)
+				: m->heady - (o->heady + o->headh);
+			if (e < 0 || o->headx >= m->headx + m->headw
+					|| o->headx + o->headw <= m->headx) {
 				continue;
 			}
 		}

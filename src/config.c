@@ -51,6 +51,7 @@
 #include "util.h"
 #include "vswm.h"
 #include "workspace.h"
+#include "x11.h"
 
 enum { ARG_NONE = 0, ARG_INT = 1, ARG_DIR = 2, ARG_SPAWN = 3 };
 
@@ -135,6 +136,20 @@ free_keys_arr(struct bind *arr, size_t n)
 }
 
 static void
+free_bb_arr(struct button_bind *arr, size_t n)
+{
+	size_t i;
+
+	if (!arr) {
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		free_arg(arr[i].func, &arr[i].arg);
+	}
+	free(arr);
+}
+
+static void
 free_rules_arr(struct rule *arr, size_t n)
 {
 	size_t i;
@@ -154,7 +169,7 @@ static void
 cand_free(struct cand *cd)
 {
 	free_keys_arr(cd->keys, cd->nkeys);
-	free(cd->bb);
+	free_bb_arr(cd->bb, cd->nbb);
 	free_rules_arr(cd->rules, cd->nrules);
 	memset(cd, 0, sizeof *cd);
 }
@@ -234,6 +249,7 @@ del_bb(struct cand *cd, unsigned int mod, unsigned int btn)
 
 	for (i = 0; i < cd->nbb; i++) {
 		if (cd->bb[i].mod == mod && cd->bb[i].button == btn) {
+			free_arg(cd->bb[i].func, &cd->bb[i].arg);
 			continue;
 		}
 		if (w != i) {
@@ -1443,7 +1459,7 @@ parse_line(struct vswm *wm, struct cand *cd, char *line, int lineno)
 			del_bb(cd, mod, btn);
 		}
 	} else if (!strcmp(tok[0], "clearmousebinds") && nt == 1) {
-		free(cd->bb);
+		free_bb_arr(cd->bb, cd->nbb);
 		cd->bb = NULL;
 		cd->nbb = cd->capbb = 0;
 	} else if (!strcmp(tok[0], "color")) {
@@ -1505,6 +1521,7 @@ load_candidate(struct vswm *wm, bool initial)
 	ssize_t len;
 	int lineno = 0;
 	size_t old_nkeys = wm->nkeys, old_nrules = wm->nrules;
+	size_t old_nbb = wm->nbuttonbinds;
 	struct bind *old_keys = wm->keys;
 	struct rule *old_rules = wm->rules;
 	struct button_bind *old_bb = wm->buttonbinds;
@@ -1592,7 +1609,7 @@ load_candidate(struct vswm *wm, bool initial)
 	cand_free(&cd);
 
 	free_keys_arr(old_keys, old_nkeys);
-	free(old_bb);
+	free_bb_arr(old_bb, old_nbb);
 	free_rules_arr(old_rules, old_nrules);
 
 	wm->colfocus = pxf;
@@ -1604,6 +1621,7 @@ load_candidate(struct vswm *wm, bool initial)
 
 	if (wm->config.wm_ready) {
 		struct client *c;
+		struct monitor *selmon = wm->selmon;
 		int i;
 
 		vswm_grab_binds(wm);
@@ -1613,10 +1631,11 @@ load_candidate(struct vswm *wm, bool initial)
 			vswm_set_border(wm, c);
 		}
 		for (i = 0; i < wm->nmons; i++) {
-			struct monitor *m = &wm->mons[i];
-
-			vswm_fit_scroll(wm, &m->ws[m->curws], m);
-			vswm_relayout(wm, m);
+			vswm_rearrange(wm, &wm->mons[i]);
+		}
+		vswm_publish_desktops(wm);
+		if (selmon) {
+			vswm_apply_focus(wm, selmon);
 		}
 		XSync(wm->dpy, False);
 	}
@@ -1758,9 +1777,12 @@ vswm_config_finish(struct vswm *wm)
 	free_keys_arr(wm->keys, wm->nkeys);
 	wm->keys = NULL;
 	wm->nkeys = 0;
-	free(wm->buttonbinds);
+	free_bb_arr(wm->buttonbinds, wm->nbuttonbinds);
 	wm->buttonbinds = NULL;
 	wm->nbuttonbinds = 0;
+	free(wm->button_last);
+	wm->button_last = NULL;
+	wm->nbutton_last = 0;
 	free_rules_arr(wm->rules, wm->nrules);
 	wm->rules = NULL;
 	wm->nrules = 0;

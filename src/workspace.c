@@ -3,9 +3,9 @@
  * A workspace always keeps an empty tail workspace at the bottom; workspace
  * number keys clamp to the last existing workspace rather than synthesizing
  * empty ones in between. Emptied source workspaces are pruned so workspaces
- * stay packed. A floating window is a window, not a column: window moves
- * carry it, while column moves leave it alone.
- */
+ * stay packed. Floating windows live in the floating layer, not in columns;
+ * column moves over the floating layer carry the active floating window like
+ * niri. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,6 +22,9 @@ static bool transfer_col(struct workspace *srcws, struct monitor *dstmon,
 	struct workspace *dstws);
 static bool transfer_win(const struct vswm *wm, struct workspace *srcws,
 	struct monitor *dstmon, struct workspace *dstws);
+static void transfer_float(const struct vswm *wm, struct workspace *srcws,
+	struct monitor *dstmon, struct workspace *dstws, struct client *c,
+	bool focus, bool changed_mon);
 static void move_mon(struct vswm *wm, int dx, int dy, bool window);
 static void move_to_ws(struct vswm *wm, int target, bool window);
 static void ws_restore_focus(struct monitor *m, int wsi,
@@ -180,6 +183,26 @@ transfer_tile(const struct vswm *wm, struct workspace *srcws,
 	vswm_client_tile(c);
 }
 
+static void
+transfer_float(const struct vswm *wm, struct workspace *srcws,
+	struct monitor *dstmon, struct workspace *dstws, struct client *c,
+	bool focus, bool changed_mon)
+{
+	vswm_float_detach(srcws, c);
+	c->mon = dstmon;
+	if (changed_mon) {
+		/* niri keeps the floating position fraction of the work area,
+		 * so a move to another output re-places it proportionally. */
+		vswm_float_recompute(c,
+			vswm_float_dimension(wm, c->fw, c->minw, c->maxw,
+				dstmon->w),
+			vswm_float_dimension(wm, c->fh, c->minh, c->maxh,
+				dstmon->h));
+	}
+	vswm_float_attach(dstws, c, focus);
+	c->restoretofloat = true;
+}
+
 static bool
 transfer_win(const struct vswm *wm, struct workspace *srcws,
 	struct monitor *dstmon, struct workspace *dstws)
@@ -188,18 +211,9 @@ transfer_win(const struct vswm *wm, struct workspace *srcws,
 	struct client *c;
 
 	if (srcws->ffocus && (srcws->layer || !srcws->n)) {
-		c = srcws->ffocus;
-		vswm_float_detach(srcws, c);
-		c->mon = dstmon;
-		/* niri keeps the floating position fraction of the work area,
-		 * so a move to another output re-places it proportionally. */
-		vswm_float_recompute(c,
-			vswm_float_dimension(wm, c->fw, c->minw, c->maxw,
-				dstmon->w),
-			vswm_float_dimension(wm, c->fh, c->minh, c->maxh,
-				dstmon->h));
-		vswm_float_attach(dstws, c, true);
-		c->restoretofloat = true;
+		transfer_float(wm, srcws, dstmon, dstws, srcws->ffocus,
+			true, true);
+		vswm_clear_views(srcws);
 		vswm_clear_views(dstws);
 		return true;
 	}
@@ -223,14 +237,16 @@ move_mon(struct vswm *wm, int dx, int dy, bool window)
 {
 	struct monitor *m = wm->selmon, *target;
 	struct workspace *srcws, *dstws;
-	bool moved;
+	bool moved, iswin;
 
 	if (!m || !(target = vswm_mon_dir(wm, m, dx, dy)) || target == m) {
 		return;
 	}
 	srcws = &m->ws[m->curws];
 	dstws = &target->ws[target->curws];
-	moved = window ? transfer_win(wm, srcws, target, dstws)
+	/* niri move_column_to_output moves the active floating window. */
+	iswin = window || (srcws->layer && srcws->ffocus);
+	moved = iswin ? transfer_win(wm, srcws, target, dstws)
 		: transfer_col(srcws, target, dstws);
 	if (!moved) {
 		return;
@@ -246,7 +262,7 @@ move_to_ws(struct vswm *wm, int target, bool window)
 	struct monitor *m = wm->selmon;
 	struct workspace *srcws, *dstws;
 	int old;
-	bool moved;
+	bool moved, iswin;
 
 	if (!m || target < 0 || target >= MAX_WS) {
 		return;
@@ -258,13 +274,15 @@ move_to_ws(struct vswm *wm, int target, bool window)
 	}
 	srcws = &m->ws[old];
 	dstws = &m->ws[target];
-	moved = window ? transfer_win(wm, srcws, m, dstws)
+	/* niri move_column_to_workspace moves the active floating window. */
+	iswin = window || (srcws->layer && srcws->ffocus);
+	moved = iswin ? transfer_win(wm, srcws, m, dstws)
 		: transfer_col(srcws, m, dstws);
 	if (!moved) {
 		return;
 	}
 	vswm_set_cur_ws(wm, m, target,
-		window ? false : (target < old && !dstws->layer));
+		iswin ? false : (target < old && !dstws->layer));
 }
 
 void
@@ -369,8 +387,11 @@ vswm_move_win(struct vswm *wm, const union arg *a)
 		return;
 	}
 	ws = &m->ws[m->curws];
+	if (!ws->n) {
+		return;
+	}
 	col = &ws->col[ws->sel];
-	if (!ws->n || !(c = vswm_col_at(col, ws->selwin))) {
+	if (!(c = vswm_col_at(col, ws->selwin))) {
 		return;
 	}
 	if (ws->selwin + dir >= 0
@@ -454,9 +475,8 @@ vswm_move_client_to_ws(struct vswm *wm, struct client *c,
 	dstfocus = vswm_ws_focus(&tm->ws[lws]);
 
 	if (isfloat) {
-		vswm_float_detach(srcws, c);
-		vswm_float_attach(&tm->ws[lws], c, false);
-		c->restoretofloat = true;
+		transfer_float(wm, srcws, tm, &tm->ws[lws], c, false,
+			tm != m);
 	} else {
 		transfer_tile(wm, srcws, tm, &tm->ws[lws], c, colidx,
 			&srcws->col[colidx]);
@@ -483,5 +503,6 @@ vswm_move_client_to_ws(struct vswm *wm, struct client *c,
 	}
 	ws_restore_focus(tm, lwsadj, dstfocus);
 	vswm_ws_clamp_sel(&tm->ws[lwsadj]);
+	vswm_ws_tail(tm);
 	vswm_sync_client_state(wm, c);
 }

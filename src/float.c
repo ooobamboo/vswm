@@ -67,6 +67,9 @@ float_insert(struct workspace *ws, struct client *c, struct client *before,
 		ws->layer = 1;
 	} else if (!ws->ffocus) {
 		ws->ffocus = c;
+		if (!ws->n) {
+			ws->layer = 1;
+		}
 	}
 }
 
@@ -274,7 +277,7 @@ vswm_float_dimension(const struct vswm *wm, int size, int minhint,
 static int
 float_position(int pos, int size, int areapos, int areasize)
 {
-	int keep = vswm_onscreen_min(size);
+	int keep = vswm_min_int(vswm_onscreen_min(size), size);
 
 	/* niri recompute_logical_pos: windows larger than the work area can
 	 * still be moved as long as the minimum visible part stays on screen.

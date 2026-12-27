@@ -176,7 +176,7 @@ vswm_update_struts(struct vswm *wm, Window w, bool forget)
 }
 
 int
-vswm_dock_type(const struct vswm *wm, Window w)
+vswm_window_type(const struct vswm *wm, Window w)
 {
 	unsigned char *data = NULL;
 	unsigned long n = 0, i;
@@ -188,11 +188,16 @@ vswm_dock_type(const struct vswm *wm, Window w)
 			Atom a = ((Atom *)data)[i];
 
 			if (a == wm->netatoms[NET_WM_WINDOW_TYPE_DESKTOP]) {
-				type = DESKTOP_TYPE;
-				break;
-			}
-			if (a == wm->netatoms[NET_WM_WINDOW_TYPE_DOCK]) {
-				type = DOCK_TYPE;
+				type |= DESKTOP_TYPE;
+			} else if (a == wm->netatoms[
+					NET_WM_WINDOW_TYPE_DOCK]) {
+				type |= DOCK_TYPE;
+			} else if (a == wm->netatoms[
+					NET_WM_WINDOW_TYPE_DIALOG]) {
+				type |= DIALOG_TYPE;
+			} else if (a == wm->netatoms[
+					NET_WM_WINDOW_TYPE_UTILITY]) {
+				type |= UTILITY_TYPE;
 			}
 		}
 	}
@@ -236,13 +241,26 @@ vswm_dock_win_drop(struct vswm *wm, Window w)
 void
 vswm_map_dock(struct vswm *wm, Window w, int type)
 {
+	XWindowAttributes attrs;
+
 	XSelectInput(wm->dpy, w, PropertyChangeMask);
 	if (type == DOCK_TYPE && !vswm_dock_win_find(wm, w)
 			&& wm->ndockwins < N_STRUT) {
-		wm->dockwins[wm->ndockwins].w = w;
-		wm->dockwins[wm->ndockwins].hidden = false;
-		wm->dockwins[wm->ndockwins].pending = false;
-		wm->ndockwins++;
+		struct dock_win *d = &wm->dockwins[wm->ndockwins++];
+
+		if (!XGetWindowAttributes(wm->dpy, w, &attrs)) {
+			attrs.x = 0;
+			attrs.y = 0;
+			attrs.width = DisplayWidth(wm->dpy, wm->screen);
+			attrs.height = DisplayHeight(wm->dpy, wm->screen);
+		}
+		d->w = w;
+		d->x = attrs.x;
+		d->y = attrs.y;
+		d->width = attrs.width;
+		d->height = attrs.height;
+		d->hidden = false;
+		d->pending = false;
 	}
 	XMapWindow(wm->dpy, w);
 	if (type == DESKTOP_TYPE) {
@@ -254,19 +272,32 @@ vswm_map_dock(struct vswm *wm, Window w, int type)
 void
 vswm_sync_docks(struct vswm *wm)
 {
-	bool hide = false;
+	bool full[MAX_MON] = { false };
 	int i;
 	size_t k;
 
+	if (!wm->ndockwins) {
+		return;
+	}
 	for (i = 0; i < wm->nmons; i++) {
-		if (vswm_tiled_fullscreen(vswm_focused(&wm->mons[i]))) {
-			hide = true;
-			break;
-		}
+		full[i] = vswm_tiled_fullscreen(
+			vswm_focused(&wm->mons[i]));
 	}
 	for (k = 0; k < wm->ndockwins; k++) {
 		struct dock_win *d = &wm->dockwins[k];
+		bool hide = false;
 
+		for (i = 0; i < wm->nmons; i++) {
+			struct monitor *m = &wm->mons[i];
+
+			if (full[i] && d->x < m->headx + m->headw
+					&& d->x + d->width > m->headx
+					&& d->y < m->heady + m->headh
+					&& d->y + d->height > m->heady) {
+				hide = true;
+				break;
+			}
+		}
 		if (hide && !d->hidden) {
 			d->hidden = true;
 			d->pending = true;

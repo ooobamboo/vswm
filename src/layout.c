@@ -241,10 +241,12 @@ place(const struct vswm *wm, struct client *c, int x, int y, int w, int h,
 		gw = vswm_min_int(x + w, cx + cw) - gx;
 		gh = vswm_min_int(y + h, cy + ch) - gy;
 		if (gw < 1 || gh < 1) {
-			gx = x;
-			gy = y;
-			gw = vswm_max_int(1, w);
-			gh = vswm_max_int(1, h);
+			/* Park off-screen so a frame scrolled past its monitor
+			 * does not show up on an adjacent monitor. */
+			gx = -1;
+			gy = -1;
+			gw = 1;
+			gh = 1;
 		}
 	}
 	if (c->gx != gx || c->gy != gy || c->gw != gw

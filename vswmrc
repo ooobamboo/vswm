@@ -1,12 +1,11 @@
 # vswm runtime configuration — example file
 #
 # Copy to one of these locations (first existing one wins):
-#   $XDG_CONFIG_HOME/vswm/config
-#   ~/.config/vswm/config
+#   $XDG_CONFIG_HOME/vswm/vswmrc
+#   ~/.config/vswm/vswmrc
 #   ~/.vswmrc
 # Or point vswm at any path:
 #   vswm -c /path/to/vswmrc          (or --config /path/to/vswmrc)
-#   VSWM_CONFIG=/path/to/vswmrc vswm
 #
 # You do NOT need a config file: missing or unreadable files fall back to the
 # built-in defaults compiled into vswm. Every line is checked independently:

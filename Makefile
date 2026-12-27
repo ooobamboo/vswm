@@ -32,10 +32,10 @@ install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 vswm $(DESTDIR)$(PREFIX)/bin/vswm
 	install -d $(DESTDIR)$(PREFIX)/share/doc/vswm
-	install -m 644 config/vswmrc $(DESTDIR)$(PREFIX)/share/doc/vswm/vswmrc.example
+	install -m 644 vswmrc $(DESTDIR)$(PREFIX)/share/doc/vswm/vswmrc
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/vswm
-	rm -f $(DESTDIR)$(PREFIX)/share/doc/vswm/vswmrc.example
+	rm -f $(DESTDIR)$(PREFIX)/share/doc/vswm/vswmrc
 
 .PHONY: all clean debug install uninstall

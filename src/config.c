@@ -2,7 +2,7 @@
  *
  * Built-in defaults (scalars, colours, default key and mouse tables) live in
  * C below -- there is no config.h / config.def.h header to edit. An optional
- * line-oriented config file (e.g. ~/.config/vswm/config, template in vswmrc)
+ * line-oriented config file (e.g. ~/.config/vswm/vswmrc, template in vswmrc)
  * overrides them and can be hot-reloaded without restarting.
  *
  * Error-safety guarantees:
@@ -1638,23 +1638,21 @@ resolve_path(const struct vswm *wm, const char *override)
 	if (override && *override) {
 		return dup_str(wm, override);
 	}
-	if ((env = getenv("VSWM_CONFIG")) && *env) {
-		return dup_str(wm, env);
-	}
 	if ((env = getenv("XDG_CONFIG_HOME")) && *env) {
-		snprintf(cand, sizeof cand, "%s/vswm/config", env);
+		snprintf(cand, sizeof cand, "%s/vswm/vswmrc", env);
 		p1 = dup_str(wm, cand);
 	}
 	if ((env = getenv("HOME")) && *env) {
 		if (!p1) {
 			snprintf(cand, sizeof cand,
-				"%s/.config/vswm/config", env);
+				"%s/.config/vswm/vswmrc", env);
 			p1 = dup_str(wm, cand);
 		}
 		snprintf(cand, sizeof cand, "%s/.vswmrc", env);
 		p3 = dup_str(wm, cand);
 	}
 	if (p1 && stat(p1, &st) == 0) {
+		free(p3);
 		return p1;
 	}
 	if (p3 && stat(p3, &st) == 0) {
@@ -1662,7 +1660,7 @@ resolve_path(const struct vswm *wm, const char *override)
 		return p3;
 	}
 	free(p3);
-	return p1 ? p1 : dup_str(wm, "/etc/vswm/config");
+	return p1 ? p1 : dup_str(wm, "/etc/vswm/vswmrc");
 }
 
 void

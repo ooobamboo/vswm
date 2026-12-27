@@ -28,24 +28,23 @@ The first existing path wins (the first candidate path is also watched, so creat
 later triggers a reload):
 
 1. `-c` / `--config`
-2. `$VSWM_CONFIG`
-3. `$XDG_CONFIG_HOME/vswm/config` (or `~/.config/vswm/config`)
-4. `~/.vswmrc`
+2. `$XDG_CONFIG_HOME/vswm/vswmrc` (or `~/.config/vswm/vswmrc`)
+3. `~/.vswmrc`
 
 Quick start:
 
 ```sh
 mkdir -p ~/.config/vswm
-cp config/vswmrc ~/.config/vswm/config
+cp vswmrc ~/.config/vswm/vswmrc
 ```
 
-`config/vswmrc` is the annotated template with all settings, bindings, mouse binds and window rules;
-it is also installed as `$(PREFIX)/share/doc/vswm/vswmrc.example`. Minimal config files work
+`vswmrc` is the annotated template with all settings, bindings, mouse binds and window rules;
+it is also installed as `$(PREFIX)/share/doc/vswm/vswmrc`. Minimal config files work
 too — unspecified settings keep their built-in defaults.
 
 ## Default keys
 
-`Mod` is the configured `modkey` (`Super`/`Mod4` by default). See `config/vswmrc` for mouse binds
+`Mod` is the configured `modkey` (`Super`/`Mod4` by default). See `vswmrc` for mouse binds
 and window rules.
 
 | Keys | Action |

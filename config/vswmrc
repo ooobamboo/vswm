@@ -1,0 +1,212 @@
+# vswm runtime configuration — example file
+#
+# Copy to one of these locations (first existing one wins):
+#   $XDG_CONFIG_HOME/vswm/config
+#   ~/.config/vswm/config
+#   ~/.vswmrc
+# Or point vswm at any path:
+#   vswm -c /path/to/vswmrc          (or --config /path/to/vswmrc)
+#   VSWM_CONFIG=/path/to/vswmrc vswm
+#
+# You do NOT need a config file: missing or unreadable files fall back to the
+# built-in defaults compiled into vswm. Every line is checked independently:
+# a typo, bad number, unknown colour, bad regex or unterminated quote only
+# skips that one line (with a line-numbered warning on stderr) — vswm still
+# starts and keeps running. Reloads never leave you with 0 keybinds.
+#
+# Comments: lines starting with '#' (after optional whitespace). Put inline
+# notes on their own line so unquoted hex colours like #7fc8ff work cleanly.
+#
+# Hot reload (all live, without restarting vswm or closing windows):
+#   - automatic when the file changes on disk (auto_reload 1, default)
+#   - `reloadconfig` action bound to a key
+#   - `kill -USR1 <vswm-pid>` (SIGUSR1)
+#   - Mod4+Shift+Escape always reloads, even if your config broke all binds.
+#     (If you bind Mod4+Shift+Escape yourself, your binding wins.)
+
+# ---------------------------------------------------------------------------
+# Modifier and general settings (put modkey before bind/mousebind lines)
+# ---------------------------------------------------------------------------
+# modkey: Super/Mod (Mod4), Alt/Mod1, Mod3, Mod5, Ctrl/Control
+# In binds, "Mod" refers to the configured modkey. Mod4/Mod1/etc. also work.
+
+modkey Super
+gap 0
+border 2
+fs_border 0
+colw_prop 0.5
+mincolw 96
+minwin 32
+floatw_prop 0.5
+floath_prop 0.6
+minfloat 32
+autofloat_maxw 600
+autofloat_maxh 400
+resize_prop 0.10
+move_step 32
+cross_edge yes
+
+# Buttons used with Mod for floating toggle, window move and edge resize
+# (accept ButtonN, numbers, left/middle/right/wheelup/... or none to disable):
+mouse_float Button2
+mouse_move Button1
+mouse_resize Button3
+
+# niri-style interactive window move and drop hint face
+drag_start_px 8
+hint_color #7fc8ff
+hint_alpha 128
+drag_scroll_trigger 30
+drag_scroll_delay 100
+drag_scroll_speed 1500
+# Edge auto-scroll frame rate in Hz (1-1000), adjust to your monitor refresh rate.
+drag_scroll_fps 120
+
+# Automatic reload when this file changes on disk (yes/no, true/false, 1/0)
+auto_reload yes
+
+# ---------------------------------------------------------------------------
+# Colours: color <focus|normal|urgent> <#rrggbb or X colour name>
+# ---------------------------------------------------------------------------
+color focus "#005577"
+color normal "#444444"
+color urgent "#ff5555"
+
+# ---------------------------------------------------------------------------
+# Key bindings
+#   bind <combo> <func> [args...] [norepeat]
+#   bind <mods> <key> <func> [args...] [norepeat]
+#
+# A later bind on the same key+modifier combo overrides the earlier/default
+# one, so listing `bind Mod+h ...` replaces the default Mod+h binding.
+# Use `unbind <combo>` to remove one binding and `clearbinds` to start fresh
+# (if clearbinds leaves zero valid keybinds, defaults are restored for safety).
+#
+# Arguments by function type:
+#   int funcs (focuscol, focuswin, movecol, movewin, stepws, stepcoltows,
+#              stepwintows, switchws, movecoltows, movewintows, consumeexpel):
+#              one integer; switchws uses 0-based workspace index (0 = ws 1).
+#   dir funcs (resize, focusmon, sendcolmon, sendwinmon): two integers dx dy
+#              (or left/right for dx and up/down for dy, e.g. resize left 0).
+#   spawn:     program and arguments; separate words become separate argv
+#              entries, quote a single argument that contains spaces.
+#              Example: bind Mod+e spawn sh -c "notify-send hello world"
+#   no-arg:    killclient, quit, togglefloat, togglefs, togglelayer, togglemax,
+#              centercol, reloadconfig.
+# ---------------------------------------------------------------------------
+
+bind Mod+Shift+Return spawn xterm
+bind Mod+d spawn bemenu-run
+bind Mod+Shift+c killclient norepeat
+bind Mod+Shift+q quit
+
+bind Mod+h focuscol -1
+bind Mod+l focuscol 1
+bind Mod+j focuswin 1
+bind Mod+k focuswin -1
+bind Mod+Shift+h movecol -1
+bind Mod+Shift+l movecol 1
+bind Mod+Shift+j movewin 1
+bind Mod+Shift+k movewin -1
+
+bind Mod+Alt+h focusmon -1 0
+bind Mod+Alt+l focusmon 1 0
+bind Mod+Alt+j focusmon 0 1
+bind Mod+Alt+k focusmon 0 -1
+bind Mod+Alt+Ctrl+h sendcolmon -1 0
+bind Mod+Alt+Ctrl+l sendcolmon 1 0
+bind Mod+Alt+Ctrl+j sendcolmon 0 1
+bind Mod+Alt+Ctrl+k sendcolmon 0 -1
+bind Mod+Alt+Shift+h sendwinmon -1 0
+bind Mod+Alt+Shift+l sendwinmon 1 0
+bind Mod+Alt+Shift+j sendwinmon 0 1
+bind Mod+Alt+Shift+k sendwinmon 0 -1
+
+bind Mod+n stepws 1
+bind Mod+p stepws -1
+bind Mod+Ctrl+n stepcoltows 1
+bind Mod+Ctrl+p stepcoltows -1
+bind Mod+Shift+n stepwintows 1
+bind Mod+Shift+p stepwintows -1
+
+bind Mod+1 switchws 0
+bind Mod+Ctrl+1 movecoltows 0
+bind Mod+Shift+1 movewintows 0
+bind Mod+2 switchws 1
+bind Mod+Ctrl+2 movecoltows 1
+bind Mod+Shift+2 movewintows 1
+bind Mod+3 switchws 2
+bind Mod+Ctrl+3 movecoltows 2
+bind Mod+Shift+3 movewintows 2
+bind Mod+4 switchws 3
+bind Mod+Ctrl+4 movecoltows 3
+bind Mod+Shift+4 movewintows 3
+bind Mod+5 switchws 4
+bind Mod+Ctrl+5 movecoltows 4
+bind Mod+Shift+5 movewintows 4
+bind Mod+6 switchws 5
+bind Mod+Ctrl+6 movecoltows 5
+bind Mod+Shift+6 movewintows 5
+bind Mod+7 switchws 6
+bind Mod+Ctrl+7 movecoltows 6
+bind Mod+Shift+7 movewintows 6
+bind Mod+8 switchws 7
+bind Mod+Ctrl+8 movecoltows 7
+bind Mod+Shift+8 movewintows 7
+bind Mod+9 switchws 8
+bind Mod+Ctrl+9 movecoltows 8
+bind Mod+Shift+9 movewintows 8
+
+bind Mod+y resize -1 0
+bind Mod+o resize 1 0
+bind Mod+u resize 0 -1
+bind Mod+i resize 0 1
+
+bind Mod+space togglefloat
+bind Mod+Shift+space togglelayer
+bind Mod+e togglemax
+bind Mod+f togglefs
+bind Mod+Return centercol
+bind Mod+comma consumeexpel -1
+bind Mod+period consumeexpel 1
+
+# Live reload from a key
+bind Mod+Shift+r reloadconfig
+
+# ---------------------------------------------------------------------------
+# Mouse / wheel bindings
+#   mousebind <mods+btn> <func> [arg] [cooldown=ms]
+#   unbindmouse <mods+btn> / clearmousebinds
+# Buttons: Button1..Button255, left/middle/right, wheelup/wheeldown (4/5),
+# wheelleft/wheelright (6/7), back/forward (8/9).
+# Plain buttons without modifiers are never grabbed away from applications.
+# ---------------------------------------------------------------------------
+mousebind Mod+Button7 focuscol 1
+mousebind Mod+Button6 focuscol -1
+mousebind Mod+Ctrl+Button7 movecol 1
+mousebind Mod+Ctrl+Button6 movecol -1
+mousebind Mod+Shift+Button5 focuscol 1
+mousebind Mod+Shift+Button4 focuscol -1
+mousebind Mod+Button4 stepws -1 cooldown=150
+mousebind Mod+Button5 stepws 1 cooldown=150
+mousebind Mod+Ctrl+Button4 stepcoltows -1 cooldown=150
+mousebind Mod+Ctrl+Button5 stepcoltows 1 cooldown=150
+mousebind Mod+Button8 stepws -1 cooldown=100
+mousebind Mod+Button9 stepws 1 cooldown=100
+
+# ---------------------------------------------------------------------------
+# Window rules (checked in order; later matching rows override earlier fields)
+#   rule [class="regex"] [title="regex"] [float|tiled|fullscreen|no_fullscreen|
+#        maximized|no_maximized|focus|no_focus] [ws=1] [mon=1]
+#        [width=W] [height=H] [pos="anchor x y"]
+#
+# class/title are POSIX ERE matched anywhere (class checks WM_CLASS instance
+# or class, title checks _NET_WM_NAME / WM_NAME).
+# ws and mon are 1-based (0 or omitted = current monitor/workspace).
+# width/height: 0 default, -1 auto, (0,1] share of work area, >1 pixels.
+# pos anchor: top-left, top-right, bottom-left, bottom-right, top, bottom,
+#             left, right (followed by x and y pixel offsets).
+# ---------------------------------------------------------------------------
+# rule title="^Picture-in-Picture$" float width=480 height=270 pos="bottom-right 32 32"
+# rule class="^GIMP$" tiled maximized
+# rule title="^Chat$" ws=2 no_focus
